@@ -23,7 +23,53 @@ function check(c){
  if(total(c)!=c.total)return 'Bag difference: '+(total(c)-c.total)
  return ''
 }
+function needsRead(c){return !!c&&!c.ok&&!!check(c)}
+function missingFields(c){
+ let items=[]
+ for(let [k,title] of [['plinth','Plinth'],['stack','Stack'],['variety','Variety'],['total','Written bags']])if(!String(c[k]||'').trim())items.push(title)
+ if(!packing(c))items.push('Packing')
+ let labels=['Date','Mandi','In','Token','Remark','Out','To']
+ for(let [j,row] of c.rows.entries()){
+ let keys=+row[5]?[0,6]:/^refill(ing)?$/i.test(row[4])?[0,1,2]:[0,1,2,3]
+ let absent=keys.filter(k=>!String(row[k]||'').trim())
+ if(absent.length)items.push('#'+(j+1)+' '+absent.map(k=>labels[k]).join('/'))
+ }
+ return items
+}
+function mergeRead(old,next){
+ if(untouched(old))return next
+ let out=structuredClone(old),differences=[]
+ for(let key of ['plinth','stack','variety','total','batch']){
+ if(!out[key])out[key]=next[key]||''
+ else if(next[key]&&String(out[key]).toUpperCase()!==String(next[key]).toUpperCase())differences.push(key+' → '+next[key])
+ }
+ const hasEntry=old.rows.some(row=>row.some(Boolean))
+ if(!hasEntry){
+ out.rows=next.rows;out.details=next.details
+ }else if(next.rows.length===old.rows.length){
+ for(let [j,r] of next.rows.entries()){
+ let prev=out.rows[j]
+ if((r[3]&&prev[3]&&String(r[3])!==String(prev[3]))||(r[5]&&prev[2])||(r[2]&&prev[5])){differences.push('Row '+(j+1)+' अलग है');continue}
+ r.forEach((v,k)=>{if(!prev[k])prev[k]=v;else if(v&&String(v).toUpperCase()!==String(prev[k]).toUpperCase())differences.push('Row '+(j+1)+' '+['Date','Mandi','Bags','Token','Remark','Out','To'][k]+' → '+v)})
+ }
+ if(next.details)out.details=next.details
+ }else if(next.rows.some(r=>r.some(Boolean)))differences.push('Rows '+next.rows.length+' मिलीं। पुरानी पंक्तियाँ रखी हैं।')
+ out.note=[...new Set([old.note,next.note,differences.length?'अंतर जाँचें • '+differences.join(' | '):''].filter(Boolean))].join(' ').slice(-1200)
+ out.raw=next.raw||old.raw
+ out.ok=false
+ return out
+}
+function readProgress(){
+ let c=current(),missing=missingFields(c)
+ $('pending').textContent=!sources[i]||c.ok?'':missing.length?'बाकी • '+missing.join(' · '):check(c)||'सभी फ़ील्ड भरे हैं। स्कैन से मिलाकर Verify करें।'
+ $('pending').hidden=!$('pending').textContent
+ $('localAll').disabled=reading
+ $('local').disabled=reading
+ $('full').disabled=reading||!sources.length
+}
+
 function refresh(){
+ readProgress()
  let showing=current()
  $('notice').textContent=showing.ok?'✓ Verified':showing.stack&&showing.plinth&&showing.total?showing.stack+' • '+showing.plinth+' • '+showing.total+' bags • '+packing(showing):reading?'स्कैन पढ़ रहे हैं…':'जानकारी अधूरी है। इसी कार्ड की Excel हो तो नीचे Sheet 2 चुनें।'
  
@@ -108,20 +154,21 @@ async function importExcel(file){
 $('sheet').onchange=async e=>{let f=e.target.files[0];e.target.value='';if(!f)return;try{await importExcel(f)}catch(err){msg(err.message)}}
 async function load(files){
  if(reading)return msg('पहले मौजूदा स्कैन रोकें।');if(!files.length||document.querySelector('main').inert)return
- msg('Opening scans…');let list=[],ids=[],preset=null
+ msg('Opening scans…');let list=[],ids=[],preset=null,matches=[]
  if(files.length===1&&/\.json$/i.test(files[0].name)){
  try{let parsed=JSON.parse(await files[0].text());if(!parsed.photo||parsed.cards?.length!==1)throw Error('Use Import JSON for ordinary drafts')
  files=[new File([Uint8Array.from(atob(parsed.photo),x=>x.charCodeAt(0))],'card.webp',{type:'image/webp'})];preset=parsed.cards.map(clean)
  }catch(err){msg(err.message);return}
  }
- try{for(let f of files){let data=await f.arrayBuffer();if(!preset&&files.length===1&&f.type.startsWith('image/'))preset=await restore(data,true);if(files.length===1&&data.byteLength===4903550)preset=await restore(data);ids.push(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),x=>x.toString(16).padStart(2,'0')).join(''))
+ try{for(let f of files){let data=await f.arrayBuffer();if(f.type.startsWith('image/')&&!preset){let linked=await restore(data,true);if(linked?.length===1)matches[list.length]=linked[0]}if(files.length===1&&data.byteLength===4903550)preset=await restore(data);ids.push(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),x=>x.toString(16).padStart(2,'0')).join(''))
  if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){let doc=await pdf.getDocument({data,isEvalSupported:false}).promise;for(let n=1;n<=doc.numPages;n++)list.push({doc,n})}else if(f.type.startsWith('image/'))list.push(f);else throw Error('PDF or images only')}
  id=ids.join('-');sources=list;cards=JSON.parse(localStorage.getItem('stackcards-batch'+id)||'null')||list.map(blank);let count=0
+ if(!preset&&matches.length){matches.length=list.length;preset=matches}
  if(preset?.length===list.length) preset.forEach((c,k)=>{let old=cards[k];if(!old||untouched(old)||(!old.ok&&!old.stack&&!old.plinth&&!old.variety&&!old.total&&old.rows.every(r=>r.every((v,j)=>!v||String(v)===String(c.rows[old.rows.indexOf(r)]?.[j]))))){cards[k]=c;count++}else if(!old.ok&&!old.stack&&confirm(c.stack+' का सेव रिकॉर्ड मिला। अधूरी एंट्री बदलें?')){cards[k]=c;count++}})
  $('drop').hidden=true
- let missing=cards.slice(0,list.length).filter(untouched).length
+ let missing=cards.slice(0,list.length).filter(needsRead).length
  $('tools').open=false
- msg(missing?missing+' खाली कार्ड हैं। Read blank pages चुनें।':(count?count+' कार्ड मूल फ़ाइल से जुड़े रिकॉर्ड से भरे गए। ':'सेव की हुई एंट्री खुल गई हैं। ')+'स्कैन से मिलाकर Verify करें।')
+ msg(missing?missing+' कार्ड अधूरे हैं। Read incomplete चुनें।':(count?count+' कार्ड मूल फ़ाइल से जुड़े रिकॉर्ड से भरे गए। ':'सेव की हुई एंट्री खुल गई हैं। ')+'स्कैन से मिलाकर Verify करें।')
  go(0);if(missing&&$('auto').checked)scanLocal(nativeReady)
  }catch(e){msg(e.message)}
 }
@@ -135,14 +182,14 @@ function clean(x){let y=blank();if(!Array.isArray(x.rows)||x.rows.length>13)thro
 $('imp').onchange=async e=>{if(reading)return;try{let x=JSON.parse(await e.target.files[0].text()),a=(x.cards||x).map(clean);if(!a.length||x.id&&x.id!==id||sources.length&&a.length<sources.length||!x.id&&sources.length&&a.length!==sources.length)throw Error('File mismatch. Open the matching PDF.');if(confirm('Replace current entries and review again?')){cards=a;go(0);msg('Imported. Verify each page.')}}catch(e){msg(e.message)}e.target.value=''}
 async function read(many){if(reading)return
  let key=$('key').value.trim();if(!key||!sources.length)return msg('Select scan and enter API key first.')
- let keys=many?sources.map((_,k)=>k).filter(k=>!cards[k].stack&&!cards[k].ok&&!cards[k].rows.flat().some(Boolean)&&!cards[k].plinth&&!cards[k].total):[i]
- if(!keys.length||!sources[keys[0]])return msg('No blank scan found.')
- if(!confirm('Send '+keys.length+' page(s) to OpenAI API for paid reading and replace selected entries?'))return
+ let keys=many?sources.map((_,k)=>k).filter(k=>needsRead(cards[k])):[i]
+ if(!keys.length||!sources[keys[0]])return msg('No incomplete scan found.')
+ if(!confirm('Send '+keys.length+' page(s) to OpenAI API for paid reading? '+(many?'Fill missing fields only.':'Replace this page.')))return
  document.querySelector('main').inert=true;document.querySelector('header').inert=true;let start=id
  try{for(let k of keys){msg('Reading page '+(k+1)+'…');let el=await canvasAt(k)
  let res=await fetch('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:'gpt-4.1-mini',messages:[{role:'user',content:[{type:'text',text:instruction},{type:'image_url',image_url:{url:el.toDataURL('image/jpeg',.94),detail:'high'}}]}]}),signal:AbortSignal.timeout(90000)})
  if(!res.ok)throw Error('API error '+res.status+' • Check key, model access and billing.')
- let x=JSON.parse((await res.json()).choices[0].message.content.replace(/\x60\x60\x60(json)?/gi,'').trim());if(start!==id)throw Error('File changed');cards[k]=clean(Array.isArray(x)?x[0]:x);save()}
+ let x=JSON.parse((await res.json()).choices[0].message.content.replace(/\x60\x60\x60(json)?/gi,'').trim());if(start!==id)throw Error('File changed');let result=clean(Array.isArray(x)?x[0]:x);cards[k]=many?mergeRead(cards[k],result):result;save()}
  msg('Review all readings against the source.')}catch(e){msg('Scan stopped. '+e.message)}finally{$('key').value='';document.querySelector('main').inert=false;document.querySelector('header').inert=false;go(i)}
 }
 $('read').onclick=()=>read(false);$('all').onclick=()=>read(true)
@@ -223,7 +270,8 @@ async function recognize(k,ai){
  }finally{session.destroy()}
  }
  let h=handRead(el)
- if(h)return h
+ if(h&&k===i){$('notice').textContent='अंक मिले। अब हेडर, तारीख और मंडी पढ़ रहे हैं…'}
+ try{
  let w=await engine()
  await w.setParameters({tessedit_pageseg_mode:'6',tessedit_char_whitelist:'',preserve_interword_spaces:'0'})
  let top=document.createElement('canvas')
@@ -231,8 +279,14 @@ async function recognize(k,ai){
  top.getContext('2d').drawImage(el,0,0,top.width,Math.floor(el.height*top.width/el.width))
  let {data}=await w.recognize(top)
  let c=parseScan(data.text,data.words||[],top.width,top.height/.59)
- c.raw=data.text.slice(0,5000);if(!c.rows.flat().some(Boolean))await blue(el,w,c)
+ c.raw=data.text.slice(0,5000)
+ if(h){
+  if(c.rows.every(r=>r[0]&&r[1]&&r[2]&&r[3])){if(c.rows.length===h.rows.length)c.details=h.details;return c}
+  return mergeRead(h,c)
+ }
+ if(!c.rows.flat().some(Boolean))await blue(el,w,c)
  return c
+ }catch(e){if(h){h.note+=' Header OCR unavailable.';return h}throw e}
 }
 function showText(){
  $('raw').textContent=current().raw||''
@@ -240,16 +294,16 @@ function showText(){
 }
 async function scanLocal(ai=false,single=false){
  if(reading)return
- let ks=single?[i]:sources.map((_,j)=>j).filter(j=>untouched(cards[j]))
+ let ks=single?[i]:sources.map((_,j)=>j).filter(j=>needsRead(cards[j]))
  if(!ks.length||!sources[ks[0]])return msg('PDF / photo चुनें। पहले से भरे कार्ड को दोबारा पढ़ने के लिए Read page चुनें।')
  if(ai&&!window.LanguageModel)return msg('Chrome AI इस डिवाइस पर उपलब्ध नहीं है। Read page से सामान्य OCR चलाएँ।')
  if(single&&!untouched(current())&&!confirm('इस पेज को फिर पढ़ें? नई रीडिंग स्वीकार करने से पहले आपसे पूछा जाएगा।'))return
- reading=true;stop=false;$('stop').hidden=false
+ reading=true;stop=false;readProgress();$('stop').hidden=false
  let n=0,miss=0,failed=0,problem='',partial=0
  try{
  for(let k of ks){
  if(stop)break
- if(!single&&!untouched(cards[k]))continue
+ if(!single&&!needsRead(cards[k]))continue
  let before=JSON.stringify(cards[k])
  if(k===i)$('notice').textContent='Page '+(k+1)+' पढ़ रहे हैं…';msg((ai?'Chrome AI':'Handwriting / Local OCR')+' • Page '+(k+1)+' / '+sources.length+' पढ़ रहे हैं…')
  try{
@@ -259,17 +313,19 @@ async function scanLocal(ai=false,single=false){
  if(before!==JSON.stringify(cards[k]))continue
  if(!c.details&&untouched({...c,note:''})){miss++;if(untouched(cards[k]))cards[k].raw=c.raw||''}
  else{
- if(!untouched(cards[k])&&!confirm('नई रीडिंग से इस पेज को बदलें?\n'+[c.plinth,c.stack,c.variety,c.total,...c.rows.map(r=>r.join(' '))].join(' • ')))continue
- if(c.details)partial++;c.ok=false;c.note='Auto-read • स्कैन से हर फ़ील्ड मिलाएँ। '+c.note;cards[k]=c;n++
+ if(single&&!untouched(cards[k])&&!confirm('नई रीडिंग से इस पेज को बदलें?\n'+[c.plinth,c.stack,c.variety,c.total,...c.rows.map(r=>r.join(' '))].join(' • ')))continue
+ if(!single)c=mergeRead(cards[k],c)
+ c.ok=false;c.note=c.note||'Auto-read • स्कैन से हर फ़ील्ड मिलाएँ।';cards[k]=c;if(check(c))partial++;n++
  }
  save();if(k===i)render();else refresh()
  }catch(e){failed++;problem=e.message;console.warn(e.message);if(single)break}
  }
  }finally{
  reading=false;$('stop').hidden=true;render()
- msg((stop?'रोक दिया। ':'')+n+' कार्ड पढ़े। '+(partial?partial+' पर सिर्फ अंक के सुझाव मिले। तारीख, मंडी, बैग, टोकन और कुल की जाँच बाकी है। ':'')+(miss?miss+' कार्ड पहचान नहीं पाए। ':'')+(failed?'रीडिंग नहीं चली। '+problem+' ':'')+'सभी एंट्री जाँचें। अधूरी लिखावट के लिए Chrome AI, Import JSON या मैनुअल एंट्री इस्तेमाल करें।')
+ msg((stop?'रोक दिया। ':'')+n+' कार्ड पढ़े। '+(partial?partial+' अधूरे हैं। नीचे बाकी फ़ील्ड जाँचें। ':'')+(miss?miss+' कार्ड पहचान नहीं पाए। ':'')+(failed?'रीडिंग नहीं चली। '+problem+' ':'')+'सभी एंट्री जाँचें। अधूरी लिखावट के लिए Chrome AI, Import JSON या मैनुअल एंट्री इस्तेमाल करें।')
  }
 }
+$('full').onclick=()=>{if(!$('nativeBox').hidden)return scanLocal(true);$('tools').open=true;$('tools').scrollIntoView({block:'center'});msg('इस डिवाइस में Chrome AI उपलब्ध नहीं है। बिना key के Read incomplete चुनें। नीचे Paid API विकल्प अलग है।')}
 $('local').onclick=()=>scanLocal(false,true)
 $('localAll').onclick=()=>scanLocal(false)
 $('native').onclick=()=>scanLocal(true,true)
