@@ -306,6 +306,8 @@ function zones13(o){
  let first=R.slice(idx+1).find(r=>r.y-top.y>(compact?37:48)&&r.v>.56)
  if(!first)return null
  if(compact&&first.y-top.y>57&&R[idx+1].y-top.y>=29)first=R[idx+1]
+ let splitRows=compact&&idx>0&&first.y-top.y<35&&top.y-R[idx-1].y<45
+ if(splitRows){first=top;top=R[idx-1]}
  let dh=first.y-top.y
  let lineR=R.slice(R.indexOf(first)).filter(r=>r.v>.58)
  let step=dh*.825
@@ -349,6 +351,21 @@ function zones13(o){
  let bag=cell(B.at(y)+1,end.at(y)-1),token=cell(xt+2,xt+bw*1.79)
  let date=cell(xMandi(y)-bw*1.6,xMandi(y)),mandi=cell(xMandi(y)+1,xTruck(y)-1)
  if(bag&&token&&token[2]>32&&token[5]>60||bag&&!token&&j<6&&bag[2]<bw*.52&&bag[5]>55&&rows.length&&compact)rows.push({bag,token,date,mandi,j})
+ }
+ if(splitRows){
+ let [bags,tokens]=extract(o)
+ if(bags?.length&&tokens?.length){
+ let pairs=[]
+ for(let t of tokens){
+ let dist=b=>Math.abs((b.a+b.b-t.a-t.b)/2+first.m*(t.x0-b.x0))
+ let b=bags.filter(b=>!b.used&&dist(b)<step*.83).sort((a,b)=>dist(a)-dist(b))[0]
+ if(!b)continue
+ b.used=true
+ let box=a=>[a.x0,a.a,a.x1-a.x0+1,a.b-a.a+1,1,a.n]
+ pairs.push({bag:box(b),token:box(t),date:null,mandi:null,j:pairs.length})
+ }
+ if(pairs.length>rows.length)rows=pairs
+ }
  }
  let y0=first.at(B.y)+step*6.8
  let t=area(B.at(y0)-24,y0,end.at(y0)+34,Math.min(H,y0+step*2.45),1)
@@ -514,7 +531,7 @@ function parse13(z,v,o){
  }
  if(parsed)c.stack=parsed[1]+'-'+parsed[2]
  let vv=val('variety').match(/^(\d{3,4}|TAJ)\b/i)
- if(vv&&conf('variety')>.76)c.variety=vv[1]
+ if(vv&&conf('variety')>.76&&(vv[1].length===4||conf('variety')>.96))c.variety=vv[1]
  let pl=val('plinth').toUpperCase().match(/(COLONY|MANDI|OPEN|SHED)[ .-]*(\d{1,3}[A-Z]?)/)
  if(pl)c.plinth=pl[1]+' '+pl[2]
  let pk=val('batch').replace(/\s/g,'').toUpperCase().match(/(\d{2}ST)?[-.]?(35|40|50|55|60)(?:KG)?$/)
@@ -526,7 +543,7 @@ function parse13(z,v,o){
  s=s.replace(/^[., -]+|[., -]+$/g,'').replace(/\s/g,'')
  if(!re.test(s)||+s===0)continue
  if(!choices.includes(s))choices.push(s)
- if(p>=(key.endsWith('token')?.94:.9))votes[s]=(votes[s]||0)+1
+ if(p>=(key.endsWith('token') ? .94 : .9))votes[s]=(votes[s]||0)+1
  }
  return [choices.length===1&&votes[choices[0]]>=2&&!/^0/.test(choices[0])?choices[0]:'',choices]
  }
@@ -579,7 +596,7 @@ async function recognize(k,ai){
  if($('trMode').checked&&!unavailable){
  try{
  draft=await scanWriting(el,k)
- if(draft&&(draft.stack||draft.variety||draft.rows.some(r=>r.some(Boolean))))return draft
+ if(draft&&(draft.stack||draft.variety||draft.rows.some(r=>r.some(Boolean))||draft.details.some(d=>d.choices.some(a=>a.length))))return draft
  }catch(e){if(stop)throw e;unavailable=!handwriting;$('trStatus').textContent='Handwriting AI • '+e.message+' • सामान्य OCR चल रहा है।'}
  }
  let h=null;try{h=handRead(el)}catch(e){console.warn(e.message)}
