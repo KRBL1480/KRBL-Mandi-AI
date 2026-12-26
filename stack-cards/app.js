@@ -127,52 +127,99 @@ async function restore(data,picture=false){
 }
 const untouched=c=>!c.ok&&!c.note&&![c.stack,c.plinth,c.variety,c.total,c.batch,...c.rows.flat()].some(v=>String(v??'').trim())
 
-async function importExcel(file){
- const book=new ExcelJS.Workbook()
- await book.xlsx.load(await file.arrayBuffer())
- let batch=[]
- for(let tab of book.worksheets){
- const value=a=>{let v=tab.getCell(a).value;return String(v?.result??v??'').trim()}
- if(!/^KRBL LIMITED, DHURI/i.test(value('A1')))continue
- let own=value('A2')==='VARIETY',stack=value(own?'D2':'C2').match(/^STACK NO\.\s*(.+)/i)?.[1]
- if(!stack)continue
- let rows=[]
- for(let r=5;r<=17;r++){
- let row=['A','D','C','J','I','F','G'].map(x=>value(x+r))
- if(row[2]||row[5])rows.push(row)
+let register15=[]
+const normalize15=s=>String(s||'').toUpperCase().replace(/[\s/_-]+/g,'')
+function key15(c){return normalize15(c.plinth)+'|'+normalize15(c.stack)}
+function suggest15(c,list){
+ let p=normalize15(c.plinth),s=normalize15(c.stack)
+ let pool=list.filter(a=>(!p||p===normalize15(a.plinth))&&(!s||s===normalize15(a.stack)))
+ if(s&&pool.length===1)return pool[0]
+ let candidates=pool.filter(a=>{
+ let hits=0,exact=false
+ for(let r of c.rows){
+ if(r[3]&&r[2]&&a.rows.some(t=>t[3]===r[3]&&t[2]===r[2]))exact=true
+ if(r[2]&&a.rows.some(t=>t[2]===r[2]))hits++
  }
- batch.push(clean({stack,plinth:value('G2').replace(/^PLINTH(?: NUMBER)?\s*/i,''),variety:value(own?'B2':'A2'),batch:value(own?'D3':'E3'),total:value(own?'B3':'C3'),rows,note:'Excel से भरा है। मूल स्कैन से सभी एंट्रियाँ मिलाएँ।'}))
- }
- if(batch.length){
- if(sources.length&&batch.length!==sources.length)throw Error('Excel और PDF में कार्ड की संख्या अलग है।')
- if(!confirm(batch.length+' कार्ड Excel के क्रम में भरें? अधूरे बदलाव बदल जाएँगे। PDF का पेज क्रम पहले जाँचें।'))return
- if(!sources.length){id='excel-'+Date.now();cards=batch}
- else batch.forEach((c,k)=>{if(!cards[k]?.ok)cards[k]=c})
- $('drop').hidden=true;go(0);msg('Excel के कार्ड खुले। Verify किए हुए कार्ड सुरक्षित हैं।');return
- }
- let sheet=book.getWorksheet('Sheet2')||book.worksheets[1]
- if(!sheet)throw Error('Sheet2 नहीं मिली।')
- let list=[]
- let val=(col,r)=>{let v=sheet.getCell(col+r).value;if(v instanceof Date)return v.toISOString().slice(0,10).split('-').reverse().join('.');return String(v?.result??v??'').trim().replace(/\s+/g,' ')}
- for(let r=1;r<=Math.min(5000,sheet.rowCount);r++){
- if(!/^VARIETY$/i.test(val('B',r)))continue
- let title=val('C',r).split(/STACK\s*NO\.?\s*[:#]?\s*/i),plinth=val('H',r).replace(/^PLINTH\s*(NUMBER|NO\.?)?\s*:?\s*/i,''),pack=val('C',r+1).match(/^(\d+)\s*\(([^)]+)\)/)
- if(!title[1]||!pack)continue
- let rows=[]
- for(let j=r+3;j<r+16;j++){
- let arr=['B','E','D','K','J','G','H'].map(col=>val(col,j))
- if(arr[0]&&(num(arr[2])||num(arr[5])))rows.push(arr)
- }
- if(rows.length)list.push(clean({stack:title[1],plinth,variety:title[0],batch:pack[2].replace(/\b(35|40|50|55|60)\b(?!\s*KG)/i,'$1 KG'),total:pack[1],rows,note:'Excel Sheet2 • फोटो से मिलाएँ।'}))
- }
- if(!list.length)throw Error('Sheet2 में भरा हुआ Stack Card नहीं मिला।')
- let n=0
- if(list.length>1){let name=prompt('Stack चुनें • '+list.map(c=>c.stack).join(', '));if(!name)return;n=list.findIndex(c=>c.stack.toUpperCase()===name.trim().toUpperCase());if(n<0)throw Error('Stack नहीं मिला।')}
- let c=list[n]
- if(!confirm(c.plinth+' • '+c.stack+' • '+c.total+' bags — इस कार्ड में Sheet2 की एंट्री भरें?'))return
- cards[i]=c;render();msg('Excel की एंट्री भर गई। स्कैन से मिलाएँ।')
+ let aligned=a.rows.length===c.rows.length&&c.rows.some((r,j)=>r[2]&&a.rows[j][2]===r[2])&&c.rows.some((r,j)=>r[3]&&a.rows[j][3]===r[3])
+ return aligned||exact||hits>=2&&new Set(c.rows.filter(r=>r[2]&&a.rows.some(t=>t[2]===r[2])).map(r=>r[2])).size>=2
+ })
+ return candidates.length===1?candidates[0]:null
 }
-$('sheet').onchange=async e=>{let f=e.target.files[0];e.target.value='';if(!f)return;try{await importExcel(f)}catch(err){msg(err.message)}}
+function bind15(){
+ if(reading||!register15.length)return
+ let d=$('match15'),grid=$('links15');grid.replaceChildren()
+ let links=[],tally=new Map()
+ for(let [n,c] of cards.entries()){
+ if(c.ok)continue
+ let guess=suggest15(c,register15)
+ let row=document.createElement('label'),sel=document.createElement('select')
+ row.style.cssText='display:grid;grid-template-columns: minmax(95px,1fr) minmax(0,2fr);gap:8px;align-items:center;margin:8px 0'
+ row.append('P'+(n+1)+' · '+(c.stack||'?')+' · '+c.rows.map(r=>r[2]||'–').join('+'),sel)
+ sel.style.cssText='padding:9px;width:100%;background:white;border:1px solid #97b9af;border-radius:6px'
+ sel.add(new Option('इस पेज को रहने दें',''))
+ for(let [j,a] of register15.entries())sel.add(new Option(a.plinth+' / '+a.stack+' • '+a.rows.map(r=>r[2]||'−'+r[5]).join('+'),String(j)))
+ grid.append(row)
+ links.push({n,sel,guess})
+ if(guess)tally.set(guess,1+(tally.get(guess)||0))
+ }
+ for(let {sel,guess} of links)if(guess&&tally.get(guess)===1)sel.value=String(register15.indexOf(guess))
+ if(!links.length)return msg('सभी कार्ड Verify हैं।')
+ $('reason15').textContent=register15.length+' Excel कार्ड • '+links.filter(x=>x.sel.value).length+' सुझाव। बाईं ओर स्कैन और दाईं ओर Excel है। स्टैक नंबर, बैग या टोकन के आधार पर मिले सुझाव जाँचें।'
+ $('accept15').onclick=()=>{
+ let edits=links.filter(x=>x.sel.value!=='')
+ if(!edits.length)return $('reason15').textContent='पहले कम से कम एक पेज के लिए कार्ड चुनें।'
+ let used=new Set(cards.filter((c,n)=>!edits.some(e=>e.n===n)&&c.stack&&c.plinth).map(key15))
+ for(let {sel} of edits){let key=key15(register15[+sel.value]);if(used.has(key))return $('reason15').textContent='एक ही स्टैक दो पेज पर है। चयन जाँचें।';used.add(key)}
+ if(!confirm(edits.length+' पेज की अधूरी एंट्रियाँ Excel से बदलें? Verified पेज सुरक्षित हैं।'))return
+ for(let {n,sel} of edits)cards[n]=structuredClone(register15[+sel.value])
+ d.close();go(edits[0].n);msg(edits.length+' पेज भरे। स्कैन से मिलाकर Verify करें।')
+ }
+ d.showModal()
+}
+$('map15').onclick=bind15
+$('close15').onclick=()=>$('match15').close()
+async function importExcel(files){
+ if(reading)return msg('पहले स्कैन पूरा होने दें।')
+ let sourceID=id,items=[]
+ for(let file of files){
+ let book=new ExcelJS.Workbook()
+ await book.xlsx.load(await file.arrayBuffer())
+ for(let tab of book.worksheets){
+ if(tab.state!=='visible')continue
+ function value(a){let x=tab.getCell(a).value,v=x?.result??x?.richText?.map(q=>q.text).join('')??x?.text??x
+ return v instanceof Date?ledgerDate13(v):String(v??'').trim().replace(/\s+/g,' ')}
+ function collect(stack,plinth,variety,batch,total,start,cols){
+ if(!stack||!plinth)return
+ let rows=[]
+ for(let r=start;r<start+13;r++){
+ let row=cols.map(x=>value(x+r))
+ if(!num(row[2])&&!num(row[5]))continue
+ if(/^REFILL(ING)?$/i.test(row[1])&&!row[3])row[4]='REFILL'
+ rows.push(row)
+ }
+ if(rows.length)items.push(clean({stack,plinth,variety,batch,total,rows,note:'Excel • '+tab.name+' • मूल स्कैन से मिलाएँ।'}))
+ }
+ if(/^KRBL LIMITED, DHURI/i.test(value('A1'))){
+ let own=value('A2')==='VARIETY'
+ collect(value(own?'D2':'C2').match(/^STACK NO\.\s*(.+)/i)?.[1],value('G2').replace(/^PLINTH(?: NUMBER)?\s*/i,''),value(own?'B2':'A2'),value(own?'D3':'E3'),value(own?'B3':'C3'),5,['A','D','C','J','I','F','G'])
+ continue
+ }
+ for(let r=1;r<=Math.min(5000,tab.rowCount);r++){
+ if(!/^VARIETY$/i.test(value('B'+r)))continue
+ let a=value('C'+r).split(/STACK\s*NO\.?\s*[:#]?\s*/i),pack=value('C'+(r+1)).match(/^(\d+)\s*\(([^)]+)\)/)
+ if(pack)collect(a[1],value('H'+r).replace(/^PLINTH\s*(NUMBER|NO\.?)?\s*:?\s*/i,''),a[0],pack[2].replace(/\b(35|40|50|55|60)\b(?!\s*KG)/i,'$1 KG'),pack[1],r+3,['B','E','D','K','J','G','H'])
+ }
+ }
+ }
+ if(id!==sourceID||reading)throw Error('स्कैन बदला है। Excel फिर चुनें।')
+ if(!items.length)throw Error('Stack Card नहीं मिला। टोकन की लिस्ट के लिए Token Excel चुनें।')
+ if(new Set(items.map(key15)).size!==items.length)throw Error('एक स्टैक एक से ज़्यादा बार मिला। एक ही सीज़न की Excel चुनें।')
+ register15=items;$('map15').hidden=false
+ if(sources.length||cards.some(c=>!untouched(c)))return bind15()
+ if(!confirm(items.length+' भरे कार्ड Excel से खोलें?'))return
+ id='excel-'+Date.now();cards=structuredClone(items);$('drop').hidden=true;go(0);msg(items.length+' कार्ड खुले। सभी एंट्री जाँचें।')
+}
+$('sheet').onchange=async e=>{let files=[...e.target.files];e.target.value='';if(files.length)try{await importExcel(files)}catch(err){msg(err.message)}}
 async function load(files){
  if(reading)return msg('पहले मौजूदा स्कैन रोकें।');if(!files.length||document.querySelector('main').inert)return
  if(id.startsWith('entry-')&&current().stack&&!sources[i]&&files.length===1&&!/\.json$/i.test(files[0].name)&&confirm('क्या यह '+current().stack+' की तस्वीर है? OK से मौजूदा एंट्री सुरक्षित रहेगी। नई फ़ाइल के लिए Cancel चुनें।')){
