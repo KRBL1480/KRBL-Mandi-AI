@@ -2,7 +2,8 @@ import * as pdf from './pdf.min.mjs'
 pdf.GlobalWorkerOptions.workerSrc='./pdf.worker.min.mjs'
 const $=id=>document.getElementById(id),esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),msg=t=>$('msg').textContent=t
 const blank=()=>({plinth:'',stack:'',variety:'',batch:'',total:'',rows:[Array(7).fill('')],note:''})
-let id=localStorage.stackLastBatch||'manual',cards=JSON.parse(localStorage.getItem('stackcards-batch'+id)||'null')||[blank()],i=0,sources=[],zoom=100,serial=0
+let id='manual',cards=[blank()],i=0,sources=[],zoom=100,serial=0
+try{id=localStorage.stackLastBatch||'manual';cards=JSON.parse(localStorage.getItem('stackcards-batch'+id)||'null')||[blank()]}catch{}
 const current=()=>cards[i],num=x=>Number(x||0),total=c=>c.rows.reduce((s,r)=>s+num(r[2]),0),balance=c=>total(c)-c.rows.reduce((s,r)=>s+num(r[5]),0)
 function save(){try{localStorage.setItem('stackcards-batch'+id,JSON.stringify(cards));localStorage.stackLastBatch=id}catch{msg('Storage full. Save draft now.')}}
 const weights={1260:50,1267:50,1116:55,1911:35,1938:35}
@@ -110,7 +111,7 @@ async function canvasAt(k){
 }
 async function go(k){
  i=k;render();let seq=++serial;$('page').textContent='Original scan · '+(k+1);$('scan').hidden=true;$('empty').hidden=!!sources[k]
- if(!sources[k])return
+ updateScanArea();if(!sources[k])return
  try{let el=await canvasAt(k);if(seq!==serial)return;el.id='scan';el.dataset.page=String(k);$('scan').replaceWith(el);previewDigits();scale(0);el.parentElement.scrollTop=0}catch(e){msg(e.message)}
 }
 function scale(n){zoom=n?Math.min(400,Math.max(50,zoom+n)):100;$('scan').style.width=zoom+'%'}
@@ -154,6 +155,8 @@ async function importExcel(file){
 $('sheet').onchange=async e=>{let f=e.target.files[0];e.target.value='';if(!f)return;try{await importExcel(f)}catch(err){msg(err.message)}}
 async function load(files){
  if(reading)return msg('पहले मौजूदा स्कैन रोकें।');if(!files.length||document.querySelector('main').inert)return
+ if(id.startsWith('entry-')&&current().stack&&!sources[i]&&files.length===1&&!/\.json$/i.test(files[0].name)&&confirm('क्या यह '+current().stack+' की तस्वीर है? OK से मौजूदा एंट्री सुरक्षित रहेगी। नई फ़ाइल के लिए Cancel चुनें।')){
+ let transfer=new DataTransfer();transfer.items.add(files[0]);$('attachFile').files=transfer.files;return $('attachFile').onchange({target:$('attachFile'),matched:true})}
  msg('Opening scans…');let list=[],ids=[],preset=null,matches=[]
  if(files.length===1&&/\.json$/i.test(files[0].name)){
  try{let parsed=JSON.parse(await files[0].text());if(!parsed.photo||parsed.cards?.length!==1)throw Error('Use Import JSON for ordinary drafts')
@@ -310,6 +313,7 @@ async function scanLocal(ai=false,single=false){
  }
  }finally{
  reading=false;$('stop').hidden=true;render()
+ if(!n&&miss){$('tools').open=true;msg('लिखावट नहीं पढ़ी गई। नीचे Paste cards से डेटा भरें या Excel से भरें • Sheet 2 चुनें।');return}
  msg((stop?'रोक दिया। ':'')+n+' कार्ड पढ़े। '+(partial?partial+' अधूरे हैं। नीचे बाकी फ़ील्ड जाँचें। ':'')+(miss?miss+' कार्ड पहचान नहीं पाए। ':'')+(failed?'रीडिंग नहीं चली। '+problem+' ':'')+'सभी एंट्री जाँचें। अधूरी लिखावट के लिए Chrome AI, Import JSON या मैनुअल एंट्री इस्तेमाल करें।')
  }
 }
@@ -634,7 +638,50 @@ $('applyText').onclick=()=>{
 }
 $('full').onclick=()=>{$('tools').open=true;$('tools').scrollIntoView({block:'start'});$('textData').focus({preventScroll:true})}
 
-go(0)
+function readCardLink(){
+ if(!location.hash.startsWith('#entry='))return
+ try{
+ const value=location.hash.slice(7)
+ if(value.length>24000)throw Error('Too long')
+ const raw=new TextDecoder().decode(Uint8Array.from(atob(value.replaceAll('-','+').replaceAll('_','/')),x=>x.charCodeAt(0)))
+ const items=parseBulk(raw)
+ if(items.length!==1||!items[0].stack||!items[0].plinth||!items[0].rows.length)throw Error('Missing card')
+ const c=items[0]
+ c.note='Sheet 2 • भरी हुई एंट्री। मूल पर्ची से मिलाएँ।'
+ id='entry-'+value
+ let prior=null;try{prior=JSON.parse(localStorage.getItem('stackcards-batch'+id)||'null')}catch{}
+ cards=prior?.[0]?.stack?prior:[c]
+ i=0;sources=[]
+ try{history.replaceState(null,'',location.pathname+location.search)}catch{}
+ msg('कार्ड की एंट्री खुल गई है। इसी कार्ड की फोटो के लिए “फोटो जोड़ें” दबाएँ।')
+ }catch(e){msg('कार्ड लिंक अधूरा है। Paste cards से एंट्री डालें।')}
+}
+function updateScanArea(){
+ let standalone=!sources[i]&&current()?.stack
+ $('attachBox').hidden=!standalone
+ $('empty').hidden=!!sources[i]||!!standalone
+ document.querySelector('.viewer').hidden=!!standalone
+ $('page').textContent=standalone?'मूल पर्ची वैकल्पिक है':'Original scan · '+(i+1)
+ for(let b of ['plus','minus','fit'])$(b).hidden=!!standalone
+}
+$('attachFile').onchange=async e=>{
+ let f=e.target.files[0];e.target.value=''
+ if(!f||reading)return
+ let j=i,c=current()
+ try{
+ let s=f
+ if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){
+ let doc=await pdf.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise
+ if(doc.numPages!==1)throw Error('इस कार्ड के लिए एक पेज की PDF चुनें।')
+ s={doc,n:1}
+ }else{let image=await createImageBitmap(f);image.close()}
+ if(c!==current()||i!==j)return
+ if(!e.matched&&!confirm(c.plinth+' / '+c.stack+' • क्या यह इसी कार्ड की मूल पर्ची है?'))return
+ sources[j]=s;c.ok=false;await go(j);msg('मूल स्कैन साथ में खुला है। एंट्री बदली नहीं गई है।')
+ }catch(err){msg(err.message)}
+}
+
+readCardLink();go(0)
 
 $('repeat').onclick=()=>{
  let c=current(),row=c.rows[0]
