@@ -276,6 +276,126 @@ function parseScan(text,words,width,height){
  if(rows.length)c.rows=rows.slice(0,13)
  return c
 }
+$('applyShared').onclick=()=>{
+ if(reading)return msg('स्कैन पूरा होने दें या Stop दबाएँ।')
+ let shared=['commonPlinth','commonVariety','commonBatch','commonMandi','commonDate'].map(key=>$(key).value.trim().toUpperCase())
+ if(!shared.some(Boolean))return msg('जो जानकारी एक जैसी है, उसे पहले भरें।')
+ if(!confirm('सभी बिना Verify किए कार्ड की खाली जगहों में ये मान भरें? '+shared.filter(Boolean).join(' • ')))return
+ let count=0
+ for(let c of cards){
+ if(c.ok)continue
+ ;['plinth','variety','batch'].forEach((key,j)=>{if(!c[key]&&shared[j]){c[key]=shared[j];count++}})
+ for(let r of c.rows){
+ if(!r[2]&&!r[3]||r[5]||/refill/i.test(r[4]))continue
+ if(!r[1]&&shared[3]){r[1]=shared[3];count++}
+ if(!r[0]&&shared[4]){r[0]=shared[4].split('-').reverse().join('.');count++}
+ }
+ }
+ render();msg(count+' खाली फ़ील्ड भरी गईं। स्कैन से मिलाएँ।')
+}
+
+let handwriting,Raw,loading
+async function startHand(){
+ if(handwriting)return handwriting
+ if(!loading)loading=(async()=>{
+ const tr=await import('https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js')
+ tr.env.allowLocalModels=false;tr.env.backends.onnx.wasm.numThreads=1
+ Raw=tr.RawImage
+ handwriting=await tr.pipeline('image-to-text','Xenova/trocr-small-handwritten',{progress_callback:e=>{if(e.status==='progress'&&Number.isFinite(e.progress))msg('Handwriting AI • '+e.file.split('/').pop()+' '+Math.round(e.progress)+'%')}})
+ return handwriting
+ })().finally(()=>loading=null)
+ return loading
+}
+async function word(layer,x,y,w,h,ink=false){
+ let ctx=layer.getContext('2d'),buf=ctx.getImageData(Math.round(x),Math.round(y),Math.round(w),Math.round(h))
+ for(let i=0;i<buf.data.length;i+=4){
+ let d=buf.data,r=d[i],g=d[i+1],b=d[i+2],v=ink?(b-r>=9&&b-g>=5&&r<219?0:255):d[i+3]?g:255
+ d[i]=d[i+1]=d[i+2]=v;d[i+3]=255
+ }
+ let res=await handwriting(new Raw(buf.data,buf.width,buf.height,4),{max_new_tokens:18,num_beams:1})
+ return res[0].generated_text.trim()
+}
+async function scanWriting(el,k){
+ let layer=document.createElement('canvas')
+ layer.width=1260;layer.height=Math.round(el.height*1260/el.width)
+ if(layer.height<1050||layer.height>2450)return null
+ let ctx=layer.getContext('2d',{willReadFrequently:true})
+ ctx.drawImage(el,0,0,1260,layer.height)
+ let pixels=ctx.getImageData(0,0,1260,layer.height).data
+ let o=grid(pixels,1260,layer.height)
+ if(!o)return null
+ let [bags,tokens]=extract(o)
+ if(!bags?.length||!tokens?.length)return null
+ let c=blank(),trace=[],pairs=[],R=o.R,C=o.C
+ for(let b of bags){
+ let bx=(b.x0+b.x1)/2,by=(b.a+b.b)/2
+ let line=R.reduce((a,t)=>Math.abs(t.at(bx)-by)<Math.abs(a.at(bx)-by)?t:a)
+ let delta=t=>Math.abs((t.a+t.b)/2-by-line.m*((t.x0+t.x1)/2-bx))
+ let t=tokens.filter(t=>!t.used&&delta(t)<49&&t.x1-t.x0>22&&t.b-t.a<98).sort((a,b)=>delta(a)-delta(b))[0]
+ if(!t||b.b-b.a>105)continue
+ t.used=true;pairs.push({b,t,bx,by,line})
+ }
+ if(!pairs.length)return null
+ msg('Handwriting AI • मॉडल खुल रहा है…')
+ await startHand()
+ let j=0
+ async function read(label,...box){
+ if(stop)throw Error('Stopped')
+ if(k===i)$('notice').textContent='पेज '+(k+1)+' • '+label+' पढ़ रहे हैं। '+(c.rows.length?'अब तक '+c.rows.length+' पंक्तियाँ मिलीं। ':'')+'पेज पूरा होने पर फ़ॉर्म भरेगा।'
+ $('trStatus').textContent='पेज '+(k+1)+' • '+label+' पढ़ रहे हैं…';msg('Page '+(k+1)+' / '+sources.length+' • '+label+' • '+(++j))
+ let s=await word(layer,...box);trace.push(label+' → '+s);return s
+ }
+ let first=pairs[0],left=C[0].y<100?C[0].y:0,right=C.at(-1).y>1160?C.at(-1).y:1259,span=right-left
+ let top=R.filter(r=>r.at(first.bx)<first.by-68&&r.at(first.bx)>first.by-155).sort((a,b)=>Math.abs(first.by-a.at(first.bx)-99)-Math.abs(first.by-b.at(first.bx)-99))[0]
+ if(!top)top=R.filter(r=>r.y<first.by-32).at(-1)
+ let x=f=>Math.round(left+span*f)
+ let digits=(s,n,m)=>s.replace(/\s/g,'').match(new RegExp('(?:^|[^0-9])([0-9]{'+n+','+m+'})(?![0-9])'))?.[1]||''
+ c.rows=[];c.details=[]
+ for(let {b,t,bx,by,line} of pairs.slice(0,13)){
+ let n=c.rows.length+1
+ let box=[b,t].map(r=>[r.x0,r.a,r.x1-r.x0+1,r.b-r.a+1])
+ let bag=digits(await read('Bags '+n,b.x0-6,b.a-8,b.x1-b.x0+13,b.b-b.a+17,true),1,4)
+ let tok=digits(await read('Token '+n,t.x0-8,t.a-12,t.x1-t.x0+21,t.b-t.a+25,true),5,7)
+ let altBag=digits(await read('Bags check '+n,b.x0-3,b.a-4,b.x1-b.x0+7,b.b-b.a+9,true),1,4)
+ let altTok=digits(await read('Token check '+n,t.x0-8,t.a-12,t.x1-t.x0+18,t.b-t.a+26,true),5,7)
+ let known=readVariants(o,b,/^[1-9]\d{0,2}$/)[0]
+ let choices=[ [...new Set([bag,altBag,known?.n>=6?known.s:''].filter(v=>+v>0))], [...new Set([tok,altTok].filter(v=>+v>0))] ]
+ bag=choices[0].length===1?choices[0][0]:''
+ tok=choices[1].length===1?choices[1][0]:''
+ let date='',mandi=''
+ let dc=await read('Date '+n,Math.max(0,x(.067)-118),by+line.m*(x(.032)-bx)-35,117,72,true)
+ let dm=dc.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/)
+ if(dm&&+dm[1]<=31&&+dm[2]<=12)date=dm[1].padStart(2,'0')+'.'+dm[2].padStart(2,'0')+'.'+(dm[3].length===2?'20':'')+dm[3]
+ let raw=await read('Mandi '+n,x(.062),by+line.m*(x(.125)-bx)-28,span*.133,58,true)
+ let name=raw.toUpperCase().replace(/[^A-Z]/g,'')
+ if(/^(CHHIBRAMAU|CHIBRAMAU|NARELA|GOHANA|SONEPAT|SONIPAT|JIND|HANSI|KAITHAL|NABHA|ROHTAK|BARWALA|SIRSA|JULANA|BASS|AONLA|AMRITSAR|NARNAUND|JIWANNAGAR)$/.test(name))mandi=name
+ c.rows.push([date,mandi,bag,tok,'','',''])
+ c.details.push({box,choices})
+ }
+ if(top){
+ let header=async(label,a,b)=>read(label,x(a),top.at(x((a+b)/2))-117,span*(b-a),78)
+ let st=(await header('Stack',.395,.54)).toUpperCase().replace(/\s/g,'').match(/^([A-Z])[-/|]?(\d{1,3})$/)
+ if(st)c.stack=st[1]+'-'+st[2]
+ let pl=(await header('Plinth',.144,.298)).toUpperCase().match(/(COLONY|OPEN|SHED|MANDI)[ -]*(\d{1,3}[A-Z]?)/)
+ if(pl)c.plinth=pl[1]+' '+pl[2]
+ let variety=await header('Variety',.648,.795)
+ c.variety=digits(variety,3,4)||(/\bTAJ\b/i.test(variety)?'TAJ':'')
+ let pack=(await header('Packing',.876,1)).match(/(35|40|50|55|60)\s*(?:KG)?\s*$/i)
+ if(pack)c.batch=pack[1]+' KG'
+ }
+ let last=pairs.at(-1),sumBox=bags.find(b=>b.a>last.b.b+12&&b.x1-b.x0>38&&b.b-b.a>20&&b.b-b.a<124)
+ if(sumBox)c.total=digits(await read('Written total',sumBox.x0-10,sumBox.a-6,sumBox.x1-sumBox.x0+22,sumBox.b-sumBox.a+14,true),3,4)
+ if(+c.total<1||+c.total>9999)c.total=''
+ if(!c.total){
+ let lastBox=bags.find(r=>r.a>last.b.b+12&&r.x1-r.x0>30&&r.b-r.a>15&&r.b-r.a<110)
+ if(lastBox){let v=readVariants(o,lastBox,/^(?:1116|1260|1267|1911|1938|1123|1130)$/)[0];if(v?.n>=7)c.total=v.s}
+ }
+ c.raw=trace.join('\n')
+ c.note='Handwriting AI • ड्राफ्ट है। पंक्तियों की संख्या, तारीख, बैग और टोकन स्कैन से मिलाएँ।'
+ return c
+}
+
+let unavailable=false
 async function recognize(k,ai){
  let el=await canvasAt(k)
  if(vision){
@@ -289,7 +409,15 @@ async function recognize(k,ai){
  let read=clean(obj);if(untouched({...read,note:''}))throw Error('AI returned empty fields');return read
  }finally{session.destroy()}
  }
+ let draft
+ if($('trMode').checked&&!unavailable){
+ try{
+ draft=await scanWriting(el,k)
+ if(draft&&draft.rows.some(r=>r.some(Boolean)))return draft
+ }catch(e){if(stop)throw e;unavailable=!handwriting;$('trStatus').textContent='Handwriting AI • '+e.message+' • सामान्य OCR चल रहा है।'}
+ }
  let h=null;try{h=handRead(el)}catch(e){console.warn(e.message)}
+ if(draft)h=h?mergeRead(draft,h):draft
  if(h&&k===i){$('notice').textContent='अंक मिले। अब हेडर, तारीख और मंडी पढ़ रहे हैं…'}
  try{
  let w=await engine()
@@ -318,7 +446,7 @@ async function scanLocal(ai=false,single=false){
  if(!ks.length||!sources[ks[0]])return msg('PDF / photo चुनें। पहले से भरे कार्ड को दोबारा पढ़ने के लिए Read page चुनें।')
  if(ai&&!window.LanguageModel)return msg('Chrome AI इस डिवाइस पर उपलब्ध नहीं है। Read page से सामान्य OCR चलाएँ।')
  if(single&&!untouched(current())&&!confirm('इस पेज को फिर पढ़ें? नई रीडिंग स्वीकार करने से पहले आपसे पूछा जाएगा।'))return
- reading=true;stop=false;readProgress();$('stop').hidden=false
+ $('trStatus').textContent='';unavailable=false;reading=true;stop=false;readProgress();$('stop').hidden=false
  let n=0,miss=0,failed=0,problem='',partial=0
  try{
  for(let k of ks){
@@ -328,13 +456,20 @@ async function scanLocal(ai=false,single=false){
  if(k===i)$('notice').textContent='Page '+(k+1)+' पढ़ रहे हैं…';msg((vision?'Local AI':ai?'Chrome AI':'Handwriting / Local OCR')+' • Page '+(k+1)+' / '+sources.length+' पढ़ रहे हैं…')
  try{
  let timer,c
- try{c=await Promise.race([recognize(k,ai).catch(err=>{if(ai&&!single)return recognize(k,false);throw err}),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('Reading timed out')),vision?400000:ai?300000:90000))])}finally{clearTimeout(timer)}
+ try{c=await Promise.race([recognize(k,ai).catch(err=>{if(ai&&!single)return recognize(k,false);throw err}),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('Reading timed out')),vision?400000:ai||$('trMode').checked?600000:90000))])}finally{clearTimeout(timer)}
  if(stop)break
- if(before!==JSON.stringify(cards[k]))continue
- if(!c.details&&untouched({...c,note:''})){miss++;if(untouched(cards[k]))cards[k].raw=c.raw||''}
+ if(before!==JSON.stringify(cards[k])){
+ if(cards[k].ok||!sources[k])continue
+ if(c.rows.length!==cards[k].rows.length&&cards[k].rows.some(r=>r.some(Boolean))){
+ cards[k].note='स्कैन के दौरान एंट्री बदली थी। अपनी एंट्री रखी है। दोबारा पढ़ने के लिए Read page दबाएँ।'
+ save();continue
+ }
+ cards[k]=mergeRead(cards[k],c);save();if(k===i)render();else refresh();n++;if(check(cards[k]))partial++;continue
+ }
+ if(untouched({...c,note:''})&&!c.details?.some(d=>d?.choices?.some(a=>a.length))){miss++;if(untouched(cards[k])){cards[k].raw=c.raw||'';if(c.details){cards[k].rows=c.rows;cards[k].details=c.details}}}
  else{
  if(single&&!untouched(cards[k])&&!confirm('नई रीडिंग से इस पेज को बदलें?\n'+[c.plinth,c.stack,c.variety,c.total,...c.rows.map(r=>r.join(' '))].join(' • ')))continue
- if(!single&&vision&&!untouched(cards[k])&&needsRead(cards[k])&&(!check(c)||c.rows.length!==cards[k].rows.length)){
+ if(!single&&(vision||c.details&&c.raw?.includes('Token 1 →'))&&!untouched(cards[k])&&needsRead(cards[k])&&(!check(c)||c.rows.length!==cards[k].rows.length)){
  if(!confirm('Page '+(k+1)+' • पुरानी अधूरी एंट्री की जगह AI की रीडिंग रखें?\n'+[c.plinth,c.stack,c.variety,c.total,...c.rows.map(r=>r.join(' '))].join(' • ')))continue
  }else if(!single)c=mergeRead(cards[k],c)
  c.ok=false;c.note=c.note||'Auto-read • स्कैन से हर फ़ील्ड मिलाएँ।';cards[k]=c;if(check(c))partial++;n++
@@ -343,9 +478,9 @@ async function scanLocal(ai=false,single=false){
  }catch(e){failed++;problem=e.message;console.warn(e.message);if(single)break}
  }
  }finally{
- reading=false;$('stop').hidden=true;render()
+ reading=false;if(!unavailable)$('trStatus').textContent='';$('stop').hidden=true;render()
  if(!n&&miss){$('tools').open=true;msg('लिखावट नहीं पढ़ी गई। नीचे Paste cards से डेटा भरें या Excel से भरें • Sheet 2 चुनें।');return}
- msg((stop?'रोक दिया। ':'')+n+' कार्ड पढ़े। '+(partial?partial+' अधूरे हैं। नीचे बाकी फ़ील्ड जाँचें। ':'')+(miss?miss+' कार्ड पहचान नहीं पाए। ':'')+(failed?'रीडिंग नहीं चली। '+problem+' ':'')+'सभी एंट्री जाँचें। अधूरी लिखावट के लिए Chrome AI, Import JSON या मैनुअल एंट्री इस्तेमाल करें।')
+ msg((stop?'रोक दिया। ':'')+n+' कार्ड पढ़े। '+(partial?partial+' अधूरे हैं। नीचे बाकी फ़ील्ड जाँचें। ':'')+(miss?miss+' कार्ड पहचान नहीं पाए। ':'')+(failed?'रीडिंग नहीं चली। '+problem+' ':'')+'सभी एंट्री जाँचें। एक जैसी जानकारी सभी कार्ड में भरें या बाकी एंट्री स्कैन से देखकर भरें इस्तेमाल करें।')
  }
 }
 $('local').onclick=()=>scanLocal(false,true)

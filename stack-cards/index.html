@@ -6,8 +6,14 @@
 </style>
 <header><strong>▤ &nbsp; Stack Cards</strong><span>KRBL LIMITED &nbsp; / &nbsp; DHURI</span><label class="btn primary" for="file">＋ PDF / Photo / Card JSON</label><input hidden type=file multiple id=file accept="application/pdf,image/*,.json"></header>
 <main><div class=bar><h1>Stack register</h1><span id=status></span><div class=row><button id=backup>Save draft</button><button id=excel>↓ Excel</button><button class=primary id=printAll>Print / PDF</button></div></div>
+<div style="background:#e4f5f0;border-radius:12px;padding:14px;margin-top:12px"><label><input id=trMode type=checkbox checked style="width:auto"> <b>Handwriting AI • मोबाइल और PC</b></label><p style="margin:6px 0">पहली बार लगभग 80 MB डाउनलोड हो सकता है। नीली स्याही वाले सीधे स्कैन में एक पेज पर एक कार्ड रखें। आपका स्कैन इसी डिवाइस पर पढ़ा जाता है। गलत या छूटी पंक्तियाँ Verify से पहले सुधारें।</p><span id=trStatus role=status></span></div><details style="margin:10px 0;padding:12px;border:1px solid #bcd8cf;border-radius:10px">
+<summary style="font-weight:bold;cursor:pointer">सभी कार्ड में एक जैसी जानकारी भरें</summary>
+<p>केवल वही फ़ील्ड भरें जो सभी पेज पर एक जैसी हों। पहले की एंट्री और Verified कार्ड सुरक्षित रहेंगे।</p>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin-bottom:10px">
+<label>Plinth<input id=commonPlinth></label><label>Variety<input id=commonVariety></label><label>Batch / KG<input id=commonBatch></label><label>Mandi<input id=commonMandi></label><label>Date<input type=date id=commonDate></label>
+</div><button id=applyShared>खाली फ़ील्ड भरें</button></details>
 <div id=msg role=status></div><div id=drop hidden><div><b>⇧</b><h2>Drop a PDF or photos here</h2><p>हर पेज पर एक पूरा कार्ड रखें।</p><label class="btn primary" for=file>Choose file</label></div></div>
-<div class=row style="margin-top:14px"><label><input type=checkbox id=auto checked style="width:auto"> Free scan v10 • बिना API key</label><button id=localAll class=primary>Read incomplete</button><button id=full>Paste cards</button><button id=local>Read page</button><button id=stop hidden>Stop</button></div>
+<div class=row style="margin-top:14px"><label><input type=checkbox id=auto checked style="width:auto"> Auto scan v11 • बिना API key</label><button id=localAll class=primary>Read incomplete</button><button id=full>Paste cards</button><button id=local>Read page</button><button id=stop hidden>Stop</button></div>
 <details style="margin:12px 0;padding:12px;background:#e5f4ef;border-radius:10px"><summary style="cursor:pointer;font-weight:bold">नई PDF • पूरी लिखावट के लिए Local AI (PC)</summary>
 <p>इसी कंप्यूटर पर <a href="https://ollama.com/download" target="_blank" rel="noopener">Ollama</a> इंस्टॉल करें। Windows PowerShell में ये कमांड एक बार चलाएँ।</p>
 <pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:all">ollama pull qwen3-vl:4b
@@ -26,4 +32,4 @@ $origins = [Environment]::GetEnvironmentVariable('OLLAMA_ORIGINS','User')
 <div class=row style="margin:12px 0"><button id=add>＋ Entry</button><button id=repeat>Same date &amp; mandi</button><strong class=right id=sum></strong></div><div id=digitCheck hidden style="padding:10px;border-radius:10px;background:#f3f7f7"></div><details id=transcript hidden><summary>OCR में पढ़ा गया टेक्स्ट देखें</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id=raw></pre></details><div id=hint></div>
 <div class=row><button id=prev>←</button><button id=next>→</button><button id=one>Print card</button><button id=verify class="primary right">Verify & next ✓</button></div>
 <p>तारीख DD.MM.YYYY में लिखें। रिफिलिंग के लिए Remark में REFILL लिखें। हर टोकन, तारीख और बैग स्कैन से मिलाकर ही Verify करें। बदलाव इस ब्राउज़र में स्वतः सेव होते हैं।</p></section></article></main><div id=paper></div>
-<script src=exceljs.min.js></script><script type=module src="app.js?v=10"></script></html>
+<script src=exceljs.min.js></script><script type=module src="app.js?v=11"></script></html>
