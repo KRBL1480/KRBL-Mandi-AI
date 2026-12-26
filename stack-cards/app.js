@@ -94,7 +94,7 @@ function render(){
  showText();previewDigits()
  cards.forEach(c=>{if(c.ok&&warning(c)&&c.confirmedPack!==packing(c))c.ok=false})
  let c=current()
- $('title').textContent='Card '+(i+1)+' / '+cards.length
+ $('body').classList.toggle('readDraft',!!c.details&&!c.ok);$('title').textContent='Card '+(i+1)+' / '+cards.length
  $('fields').innerHTML=Object.keys(blank()).slice(0,5).map((k,j)=>'<label>'+['Plinth','Stack no.','Variety','Batch / Packing','Written bags'][j]+'<input data-k="'+k+'" value="'+esc(c[k])+'"></label>').join('')
  $('body').innerHTML=c.rows.map((r,j)=>'<tr>'+r.map((v,k)=>'<td><input aria-label="Entry '+(j+1)+' field '+(k+1)+'" style="width:'+ [91,101,49,64,67,45,63][k]+'px" data-j="'+j+'" data-col="'+k+'" value="'+esc(v)+'"></td>').join('')+'<td id="bal'+j+'"></td><td><button data-del="'+j+'">×</button></td></tr>').join('')
  refresh()
@@ -360,8 +360,8 @@ async function scanWriting(el,k){
  let altTok=digits(await read('Token check '+n,t.x0-8,t.a-12,t.x1-t.x0+18,t.b-t.a+26,true),5,7)
  let known=readVariants(o,b,/^[1-9]\d{0,2}$/)[0]
  let choices=[ [...new Set([bag,altBag,known?.n>=6?known.s:''].filter(v=>+v>0))], [...new Set([tok,altTok].filter(v=>+v>0))] ]
- bag=choices[0].length===1?choices[0][0]:''
- tok=choices[1].length===1?choices[1][0]:''
+ bag=choices[0].length===1&&(bag||altBag||b.b-b.a<60&&known?.n>=7)?choices[0][0]:''
+ tok=choices[1].length===1&&choices[0].length<2?choices[1][0]:''
  let date='',mandi=''
  let dc=await read('Date '+n,Math.max(0,x(.067)-118),by+line.m*(x(.032)-bx)-35,117,72,true)
  let dm=dc.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/)
@@ -379,7 +379,7 @@ async function scanWriting(el,k){
  let pl=(await header('Plinth',.144,.298)).toUpperCase().match(/(COLONY|OPEN|SHED|MANDI)[ -]*(\d{1,3}[A-Z]?)/)
  if(pl)c.plinth=pl[1]+' '+pl[2]
  let variety=await header('Variety',.648,.795)
- c.variety=digits(variety,3,4)||(/\bTAJ\b/i.test(variety)?'TAJ':'')
+ c.variety=/^\d{3,4}$/.test(variety.replace(/\s/g,''))?variety.replace(/\s/g,''):(/^TAJ$/i.test(variety)?'TAJ':'')
  let pack=(await header('Packing',.876,1)).match(/(35|40|50|55|60)\s*(?:KG)?\s*$/i)
  if(pack)c.batch=pack[1]+' KG'
  }
@@ -391,7 +391,7 @@ async function scanWriting(el,k){
  if(lastBox){let v=readVariants(o,lastBox,/^(?:1116|1260|1267|1911|1938|1123|1130)$/)[0];if(v?.n>=7)c.total=v.s}
  }
  c.raw=trace.join('\n')
- c.note='Handwriting AI • ड्राफ्ट है। पंक्तियों की संख्या, तारीख, बैग और टोकन स्कैन से मिलाएँ।'
+ c.note='Handwriting AI • पीले अंक स्कैन से मिलाएँ। ड्राफ्ट है। पंक्तियों की संख्या, तारीख, बैग और टोकन स्कैन से मिलाएँ।'
  return c
 }
 
