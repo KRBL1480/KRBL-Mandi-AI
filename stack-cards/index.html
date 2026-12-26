@@ -7,7 +7,14 @@
 <header><strong>▤ &nbsp; Stack Cards</strong><span>KRBL LIMITED &nbsp; / &nbsp; DHURI</span><label class="btn primary" for="file">＋ PDF / Photo / Card JSON</label><input hidden type=file multiple id=file accept="application/pdf,image/*,.json"></header>
 <main><div class=bar><h1>Stack register</h1><span id=status></span><div class=row><button id=backup>Save draft</button><button id=excel>↓ Excel</button><button class=primary id=printAll>Print / PDF</button></div></div>
 <div id=msg role=status></div><div id=drop hidden><div><b>⇧</b><h2>Drop a PDF or photos here</h2><p>हर पेज पर एक पूरा कार्ड रखें।</p><label class="btn primary" for=file>Choose file</label></div></div>
-<div class=row style="margin-top:14px"><label><input type=checkbox id=auto checked style="width:auto"> Free scan • बिना API key</label><button id=localAll class=primary>Read incomplete</button><button id=full>Paste cards</button><button id=local>Read page</button><button id=stop hidden>Stop</button></div>
+<div class=row style="margin-top:14px"><label><input type=checkbox id=auto checked style="width:auto"> Free scan v10 • बिना API key</label><button id=localAll class=primary>Read incomplete</button><button id=full>Paste cards</button><button id=local>Read page</button><button id=stop hidden>Stop</button></div>
+<details style="margin:12px 0;padding:12px;background:#e5f4ef;border-radius:10px"><summary style="cursor:pointer;font-weight:bold">नई PDF • पूरी लिखावट के लिए Local AI (PC)</summary>
+<p>इसी कंप्यूटर पर <a href="https://ollama.com/download" target="_blank" rel="noopener">Ollama</a> इंस्टॉल करें। Windows PowerShell में ये कमांड एक बार चलाएँ।</p>
+<pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:all">ollama pull qwen3-vl:4b
+$origins = [Environment]::GetEnvironmentVariable('OLLAMA_ORIGINS','User')
+[Environment]::SetEnvironmentVariable('OLLAMA_ORIGINS', (($origins,'https://krbl1480.github.io' | Where-Object { $_ } | Select-Object -Unique) -join ','), 'User')</pre>
+<p>यह सेटिंग इस GitHub डोमेन की सभी साइटों को Ollama से जुड़ने देती है।  Ollama पूरी तरह बंद करके फिर खोलें। Connect के बाद स्कैन इसी PC पर पढ़ा जाएगा। हर नए सत्र में Connect दबाएँ।</p>
+<button id=enableVision class=primary>Connect Local AI</button> <button id=disableVision>Browser OCR</button> <span id=visionState role=status></span></details>
 <div id=nativeBox hidden><p id=nativeState></p><button id=native>Chrome AI • Page</button> <button id=nativeAll>Chrome AI • Incomplete</button></div>
 <p>स्कैन इसी डिवाइस पर पढ़ा जाता है। नीली स्याही के बैग और टोकन की छोटी तस्वीरें नीचे मिलाएँ। बिना जाँच के प्रिंट नहीं होगा। सामान्य OCR के लिए इंटरनेट चाहिए।</p>
 <details id=tools><summary>Paste cards • पूरे बैच की एंट्री एक साथ भरें</summary>
@@ -19,4 +26,4 @@
 <div class=row style="margin:12px 0"><button id=add>＋ Entry</button><button id=repeat>Same date &amp; mandi</button><strong class=right id=sum></strong></div><div id=digitCheck hidden style="padding:10px;border-radius:10px;background:#f3f7f7"></div><details id=transcript hidden><summary>OCR में पढ़ा गया टेक्स्ट देखें</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id=raw></pre></details><div id=hint></div>
 <div class=row><button id=prev>←</button><button id=next>→</button><button id=one>Print card</button><button id=verify class="primary right">Verify & next ✓</button></div>
 <p>तारीख DD.MM.YYYY में लिखें। रिफिलिंग के लिए Remark में REFILL लिखें। हर टोकन, तारीख और बैग स्कैन से मिलाकर ही Verify करें। बदलाव इस ब्राउज़र में स्वतः सेव होते हैं।</p></section></article></main><div id=paper></div>
-<script src=exceljs.min.js></script><script type=module src="app.js?v=9"></script></html>
+<script src=exceljs.min.js></script><script type=module src="app.js?v=10"></script></html>

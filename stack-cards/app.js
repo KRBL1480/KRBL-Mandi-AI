@@ -278,15 +278,18 @@ function parseScan(text,words,width,height){
 }
 async function recognize(k,ai){
  let el=await canvasAt(k)
+ if(vision){
+ try{return await readVision(el)}catch(err){vision=false;$('visionState').textContent='Local AI बंद • '+err.message+' • Browser OCR जारी है।'}
+ }
  if(ai){
  let session=await LanguageModel.create({...modelOptions,monitor(m){m.addEventListener('downloadprogress',e=>msg('Chrome AI download '+Math.round(e.loaded*100)+'%'))}})
  try{
  let text=await session.prompt([{role:'user',content:[{type:'text',value:instruction+' Only transcribe the attached form. Output JSON only in English.'},{type:'image',value:el}]}],{signal:AbortSignal.timeout(150000)})
  let obj=JSON.parse(text.slice(text.indexOf('{'),text.lastIndexOf('}')+1))
- return clean(obj)
+ let read=clean(obj);if(untouched({...read,note:''}))throw Error('AI returned empty fields');return read
  }finally{session.destroy()}
  }
- let h=handRead(el)
+ let h=null;try{h=handRead(el)}catch(e){console.warn(e.message)}
  if(h&&k===i){$('notice').textContent='अंक मिले। अब हेडर, तारीख और मंडी पढ़ रहे हैं…'}
  try{
  let w=await engine()
@@ -322,16 +325,18 @@ async function scanLocal(ai=false,single=false){
  if(stop)break
  if(!single&&!needsRead(cards[k]))continue
  let before=JSON.stringify(cards[k])
- if(k===i)$('notice').textContent='Page '+(k+1)+' पढ़ रहे हैं…';msg((ai?'Chrome AI':'Handwriting / Local OCR')+' • Page '+(k+1)+' / '+sources.length+' पढ़ रहे हैं…')
+ if(k===i)$('notice').textContent='Page '+(k+1)+' पढ़ रहे हैं…';msg((vision?'Local AI':ai?'Chrome AI':'Handwriting / Local OCR')+' • Page '+(k+1)+' / '+sources.length+' पढ़ रहे हैं…')
  try{
  let timer,c
- try{c=await Promise.race([recognize(k,ai).catch(err=>{if(ai&&!single)return recognize(k,false);throw err}),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('Reading timed out')),ai?300000:90000))])}finally{clearTimeout(timer)}
+ try{c=await Promise.race([recognize(k,ai).catch(err=>{if(ai&&!single)return recognize(k,false);throw err}),new Promise((_,reject)=>timer=setTimeout(()=>reject(Error('Reading timed out')),vision?400000:ai?300000:90000))])}finally{clearTimeout(timer)}
  if(stop)break
  if(before!==JSON.stringify(cards[k]))continue
  if(!c.details&&untouched({...c,note:''})){miss++;if(untouched(cards[k]))cards[k].raw=c.raw||''}
  else{
  if(single&&!untouched(cards[k])&&!confirm('नई रीडिंग से इस पेज को बदलें?\n'+[c.plinth,c.stack,c.variety,c.total,...c.rows.map(r=>r.join(' '))].join(' • ')))continue
- if(!single)c=mergeRead(cards[k],c)
+ if(!single&&vision&&!untouched(cards[k])&&needsRead(cards[k])&&(!check(c)||c.rows.length!==cards[k].rows.length)){
+ if(!confirm('Page '+(k+1)+' • पुरानी अधूरी एंट्री की जगह AI की रीडिंग रखें?\n'+[c.plinth,c.stack,c.variety,c.total,...c.rows.map(r=>r.join(' '))].join(' • ')))continue
+ }else if(!single)c=mergeRead(cards[k],c)
  c.ok=false;c.note=c.note||'Auto-read • स्कैन से हर फ़ील्ड मिलाएँ।';cards[k]=c;if(check(c))partial++;n++
  }
  save();if(k===i)render();else refresh()
@@ -428,7 +433,7 @@ function extract(o){
  let t=C[C.indexOf(left)+8]; if(!t||t.y<.78*W||t.y>.94*W)t=C.filter(l=>l.y>W*.79).sort((a,b)=>Math.abs(a.y-.875*W)-Math.abs(b.y-.875*W))[0]
  let token=t&&t.y<.92*W?t:{at:y=>left.at(y)+W*.528}
  let line=R.find((v,k)=>R[k+1]&&R[k+1].y-v.y<W*.08)
- let min=Math.floor(line.y+.025*W),max=Math.min(H,Math.floor(line.y+.45*W))
+ if(!line)return [];let min=Math.floor(line.y+.025*W),max=Math.min(H,Math.floor(line.y+.45*W))
  function col(l,r,name){
  let spans=[]
  for(let y=min;y<max;y++){
@@ -473,18 +478,10 @@ function decodeNumber(data){
  }
  data=out;w=ow;h=oh
  }
- let s='',last=10,score=1
- for(let x=0;x<w;x++){
- let best=-Infinity,ix=0,sum=0
- for(let c=0;c<=10;c++)if(data[c*w+x]>best){ix=c;best=data[c*w+x]}
- for(let c=0;c<=10;c++)sum+=Math.exp(data[c*w+x]-best)
- if(ix!==10&&ix!==last){s+=ix;score=Math.min(score,1/sum)}
- last=ix
- }
- return {s,score}
+ return beamDigits(data,w)
 }
-function predict(o,r){
- let width=r.x1-r.x0+1,h=r.b-r.a+1,w=Math.max(8,Math.min(98,Math.floor(width*22/h)))
+function predict(o,r,factor){
+ let width=r.x1-r.x0+1,h=r.b-r.a+1,w=Math.max(8,Math.min(98,Math.floor(factor*width*22/h)))
  let img=new Float32Array(104*24)
  for(let y=0;y<22;y++)for(let x=0;x<w;x++){
  let u=Math.max(0,(x+.5)*width/w-.5),v=Math.max(0,(y+.5)*h/22-.5),l=u|0,t=v|0
@@ -497,18 +494,70 @@ function predict(o,r){
  let q=img.slice()
  if(d)for(let k=105;k<q.length-105;k++)q[k]=Math.max(q[k],img[k-1],img[k-104],img[k-105],d===2?Math.max(img[k+1],img[k+104],img[k+105],img[k-103],img[k+103]):0)
  let v=decodeNumber(q)
- if(v.s)results.push(v)
+ results.push(v)
  }
- return results.sort((a,b)=>b.score-a.score)
+ return results
 }
-function listDigits(o,r,regex){
- let results=predict(o,r).filter(v=>regex.test(v.s))
- let counts=new Map()
- for(let v of results){
- let a=counts.get(v.s)||{n:0,p:0,s:v.s}
- a.n++;a.p=Math.max(a.p,v.score);counts.set(v.s,a)
+// CTC prefix search. Keep blank and repeated digit paths separate.
+function beamDigits(logits,w){
+ let paths=new Map([['',[1,0]]])
+ for(let x=0;x<w;x++){
+ let p=Array.from({length:11},(_,j)=>logits[j*w+x]/1.35),mx=Math.max(...p)
+ p=p.map(v=>Math.exp(v-mx));let z=p.reduce((a,b)=>a+b);p=p.map(v=>v/z)
+ let next=new Map()
+ function add(s,i,n){if(!next.has(s))next.set(s,[0,0]);next.get(s)[i]+=n}
+ for(let [s,[blank,last]] of paths){
+ let sum=blank+last
+ add(s,0,sum*p[10])
+ for(let j=0;j<10;j++){
+ if(p[j]<.0001)continue
+ let same=s.endsWith(String(j))
+ if(same)add(s,1,last*p[j])
+ if(s.length<7)add(s+j,1,(same?blank:sum)*p[j])
  }
- return Array.from(counts.values()).sort((a,b)=>b.n-a.n||b.p-a.p)
+ }
+ paths=new Map([...next].sort((a,b)=>b[1][0]+b[1][1]-a[1][0]-a[1][1]).slice(0,20))
+ }
+ return [...paths].map(([s,[a,b]])=>({s,score:a+b}))
+}
+function readVariants(o,r,regex){
+ let groups=new Map()
+ for(let factor of [1,.84,1.17]){
+ for(let predictions of predict(o,r,factor)){
+ for(let [j,v] of predictions.entries()){
+ if(!regex.test(v.s)||v.score<.025)continue
+ let g=groups.get(v.s)||{s:v.s,n:0,p:0,sum:0}
+ if(!j)g.n++
+ g.p=Math.max(g.p,v.score);g.sum+=v.score
+ groups.set(v.s,g)
+ }
+ }
+ }
+ return [...groups.values()].sort((a,b)=>b.sum-a.sum).slice(0,4)
+}
+const ollama='http://127.0.0.1:11434/api/',visionModel='qwen3-vl:4b'
+let vision=false
+$('enableVision').onclick=async()=>{
+ vision=false
+ $('visionState').textContent='Checking local model…'
+ try{
+ let models=await (await fetch(ollama+'tags',{signal:AbortSignal.timeout(6000)})).json()
+ if(!models.models?.some(m=>m.name===visionModel))throw Error('ollama pull '+visionModel)
+ vision=true;$('visionState').textContent='Local AI ready • अब PDF चुनें या Read incomplete दबाएँ।'
+ }catch(e){$('visionState').textContent='कनेक्शन नहीं हुआ। Ollama, मॉडल और साइट अनुमति जाँचें। '+e.message}
+}
+$('disableVision').onclick=()=>{vision=false;$('visionState').textContent='Browser OCR'}
+async function readVision(el){
+ const prompt=instruction.replace('JSON array, one object per page: [','JSON object: ').replace('}].','}.')+' Use MANDI NAME for From, BAGS for received, TOKEN NO from the far right. Do not copy truck or moisture as bags. Preserve row order. Transcribe the header above the table. If total is unreadable leave it empty.'
+ let r=await fetch(ollama+'chat',{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(290000),body:JSON.stringify({model:visionModel,stream:false,format:'json',options:{temperature:0,num_ctx:8192},messages:[{role:'user',content:prompt,images:[el.toDataURL('image/jpeg',.94).split(',')[1]]}]})})
+ if(!r.ok)throw Error('Local AI HTTP '+r.status)
+ let obj=JSON.parse((await r.json()).message.content)
+ if(Array.isArray(obj))obj=obj[0]
+ if(!obj?.rows?.length||!obj.rows.every(Array.isArray))throw Error('AI row format')
+ let c=clean(obj)
+ if(untouched({...c,note:''}))throw Error('No readable fields')
+ c.note='Local AI • स्कैन से हर एंट्री मिलाएँ। '+c.note
+ return c
 }
 function handRead(el){
  const layer=document.createElement('canvas')
@@ -518,7 +567,7 @@ function handRead(el){
  ctx.drawImage(el,0,0,1260,layer.height)
  let o=grid(ctx.getImageData(0,0,1260,layer.height).data,1260,layer.height)
  let [bags,tokens]=extract(o)
- if(!bags?.length||!tokens.length)return null
+ if(!bags?.length||!tokens?.length)return null
  let c=blank(),details=[],rows=[]
  for(let b of bags){
  if(b.b-b.a>76||b.x1-b.x0<5)continue
@@ -528,14 +577,14 @@ function handRead(el){
  let t=tokens.filter(t=>!t.used&&delta(t)<35&&t.b-t.a<78&&t.x1-t.x0>24).sort((l,r)=>delta(l)-delta(r))[0]
  if(!t){
  if(rows.length&&b.x1-b.x0>=24){
- let v=listDigits(o,b,/^(?:1116|1260|1267|1911|1938|1123|1130)$/)
- if(v[0]?.n>=2)c.total=v[0].s
+ let v=readVariants(o,b,/^(?:1116|1260|1267|1911|1938|1123|1130)$/)
+ if(v[0]?.n>=7)c.total=v[0].s
  }
  continue
  }
  t.used=true
- let bag=listDigits(o,b,/^[1-9]\d{0,2}$/),tok=listDigits(o,t,/^\d{5}$/)
- function choose(v){return v[0]?.n===3&&v[0].p>.80?v[0].s:''}
+ let bag=readVariants(o,b,/^[1-9]\d{0,2}$/),tok=readVariants(o,t,/^\d{5}$/)
+ function choose(v){return v[0]?.n>=7&&v[0].p>.8&&v[0].sum>2.5*(v[1]?.sum||0)?v[0].s:''}
  rows.push(['','',choose(bag),choose(tok),'','',''])
  details.push({box:[b,t].map(r=>[r.x0,r.a,r.x1-r.x0+1,r.b-r.a+1]),choices:[bag,tok].map(a=>a.map(v=>v.s))})
  }
