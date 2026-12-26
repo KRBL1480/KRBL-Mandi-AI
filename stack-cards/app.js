@@ -199,7 +199,7 @@ async function load(files){
  let missing=cards.slice(0,list.length).filter(needsRead).length
  $('tools').open=false
  msg(remembered&&!missing?'पहले Verify की हुई तस्वीर से रिकॉर्ड मिला। दोबारा जाँचें।':missing?missing+' कार्ड अधूरे हैं। Read incomplete चुनें।':(count?count+' कार्ड मूल फ़ाइल से जुड़े रिकॉर्ड से भरे गए। ':'सेव की हुई एंट्री खुल गई हैं। ')+'स्कैन से मिलाकर Verify करें।')
- go(0);if(missing&&$('auto').checked)scanLocal(nativeReady)
+ go(0);if(missing&&$('auto').checked)scanLocal(!$('trMode').checked&&nativeReady)
  }catch(e){msg(e.message)}
 }
 $('file').onchange=e=>{load([...e.target.files]);e.target.value=''}
@@ -294,107 +294,273 @@ $('applyShared').onclick=()=>{
  render();msg(count+' खाली फ़ील्ड भरी गईं। स्कैन से मिलाएँ।')
 }
 
-let handwriting,Raw,loading
-async function startHand(){
- if(handwriting)return handwriting
- if(!loading)loading=(async()=>{
- const tr=await import('https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js')
- tr.env.allowLocalModels=false;tr.env.backends.onnx.wasm.numThreads=1
- Raw=tr.RawImage
- handwriting=await tr.pipeline('image-to-text','Xenova/trocr-small-handwritten',{progress_callback:e=>{if(e.status==='progress'&&Number.isFinite(e.progress))msg('Handwriting AI • '+e.file.split('/').pop()+' '+Math.round(e.progress)+'%')}})
- return handwriting
- })().finally(()=>loading=null)
- return loading
-}
-async function word(layer,x,y,w,h,ink=false){
- let ctx=layer.getContext('2d'),buf=ctx.getImageData(Math.round(x),Math.round(y),Math.round(w),Math.round(h))
- for(let i=0;i<buf.data.length;i+=4){
- let d=buf.data,r=d[i],g=d[i+1],b=d[i+2],v=ink?(b-r>=9&&b-g>=5&&r<219?0:255):d[i+3]?g:255
- d[i]=d[i+1]=d[i+2]=v;d[i+3]=255
+function zones13(o){
+ const {C,R,W,H,blue}=o
+ let start=C.findIndex((p,i)=>p.y>345&&p.y<515&&C[i+1]&&C[i+1].y-p.y>=53&&C[i+1].y-p.y<80)
+ if(start<0||R.length<5)return null
+ let B=C[start],end=C[start+1],bw=end.y-B.y
+ let idx=R.findIndex((r,j)=>r.v>.665&&R[j+1]&&R[j+1].y-r.y<85)
+ if(idx<0)return null; if(idx>=3&&R[idx-1].v>.6&&R[idx-3].v>.58&&R[idx].y-R[idx-1].y<40)idx-=3
+ if(idx>0&&R[idx-1].v<.6&&R[idx].y-R[idx-1].y<34&&idx>=2&&R[idx-2].v>.55)idx-=2
+ let top=R[idx],compact=B.y-(C[start-1]?.y||0)>bw*2.25
+ let first=R.slice(idx+1).find(r=>r.y-top.y>(compact?37:48)&&r.v>.56)
+ if(!first)return null
+ if(compact&&first.y-top.y>57&&R[idx+1].y-top.y>=29)first=R[idx+1]
+ let dh=first.y-top.y
+ let lineR=R.slice(R.indexOf(first)).filter(r=>r.v>.58)
+ let step=dh*.825
+ let lx=B.at(top.y),right=C[start+8],tk=right&&right.y>990&&right.y<1180?right:null
+ let xToken=y=>tk?tk.at(y):B.at(y)+bw*10.18
+ let xMandi=y=>C[start-2]?.at(y)??B.at(y)-bw*4.55
+ let xTruck=y=>C[start-1]?.at(y)??B.at(y)-bw*2.15
+ let hdr={},rows=[]
+ function area(x1,y1,x2,y2,ink=0){
+ let x=Math.max(0,Math.round(x1)),y=Math.max(0,Math.round(y1)),w=Math.min(W,Math.round(x2))-x,h=Math.min(H,Math.round(y2))-y
+ if(w<4||h<5)return null
+ if(ink){
+ let a=W,b=0,c=H,d=0,count=0
+ for(let v=y;v<y+h;v++){
+ let n=0
+ for(let u=x;u<x+w;u++)if(blue[v*W+u]){a=Math.min(a,u);b=Math.max(b,u);n++;count++}
+ if(n>=2){c=Math.min(c,v);d=Math.max(d,v)}
  }
- let res=await handwriting(new Raw(buf.data,buf.width,buf.height,4),{max_new_tokens:18,num_beams:1})
- return res[0].generated_text.trim()
+ if(count<26||b-a<5||d-c<6)return null
+ return [a,c,b-a+1,d-c+1,1,count]
+ }
+ return [x,y,w,h,0]
+ }
+ function head(a,b){
+ let x1=lx+a*bw,x2=lx+b*bw,base=top.at((x1+x2)/2)
+ return area(x1,base-dh*1.68,x2,base-dh*.36)
+ }
+ hdr.stack=compact?head(.39,2.32):head(1.45,3.89)
+ hdr.variety=compact?head(3.85,6.25):head(5.9,8.45)
+ hdr.plinth=compact?head(-3.28,-1.03):head(-2.95,-.48)
+ hdr.batch=compact?head(7.5,10.45):head(9.95,12.54)
+ let lines=[first]
+ for(let l of lineR){
+ let diff=l.y-lines.at(-1).y
+ if(diff>step*.6&&diff<step*1.55)lines.push(l)
+ }
+ for(let j=0;j<8;j++){
+ let l=lines[j]||{at:x=>lines.at(-1).at(x)+(j-lines.length+1)*step},r=lines[j+1]
+ let y=l.at(B.y),xt=xToken(y),height=r?r.y-l.y:step
+ let cell=(x1,x2)=>area(x1,l.at((x1+x2)/2)-2,x2,(r?r.at((x1+x2)/2):l.at((x1+x2)/2)+height)+2,1)
+ let bag=cell(B.at(y)+1,end.at(y)-1),token=cell(xt+2,xt+bw*1.79)
+ let date=cell(xMandi(y)-bw*1.6,xMandi(y)),mandi=cell(xMandi(y)+1,xTruck(y)-1)
+ if(bag&&token&&token[2]>32&&token[5]>60||bag&&!token&&j<6&&bag[2]<bw*.52&&bag[5]>55&&rows.length&&compact)rows.push({bag,token,date,mandi,j})
+ }
+ let y0=first.at(B.y)+step*6.8
+ let t=area(B.at(y0)-24,y0,end.at(y0)+34,Math.min(H,y0+step*2.45),1)
+ if(t&&t[2]>bw*.58&&t[3]<step*1.9&&t[5]>130)hdr.total=t
+ return {hdr,rows,compact,top:top.y,dh}
+}
+function ledgerDate13(x){
+ if(x instanceof Date&&Number.isFinite(+x))return x.toISOString().slice(0,10).split('-').reverse().join('.')
+ if(typeof x==='number'&&x>20000&&x<90000)return ledgerDate13(new Date((Math.floor(x)-25569)*86400000))
+ let parts=String(x||'').trim().split(/[T ]/)[0].split(/[.\/-]/)
+ if(parts.length!==3)return ''
+ if(parts[0].length===4)parts.reverse()
+ let [d,m,y]=parts.map(Number);if(y<100)y+=2000
+ let dt=new Date(Date.UTC(y,m-1,d))
+ return dt.getUTCDate()===d&&dt.getUTCMonth()===m-1&&y>=2000&&y<2100?ledgerDate13(dt):''
+}
+async function link13(file){
+ if(reading)return msg('पहले स्कैन पूरा होने दें।')
+ const key=id,original=JSON.stringify(cards)
+ let book=new ExcelJS.Workbook();await book.xlsx.load(await file.arrayBuffer())
+ let map=new Map(),found=0
+ const names=[['TOKEN','TOKENNO','TOKENNUMBER','DHURITOKEN','DHURITOKENNO','GATETOKEN','GATETOKENNO'],['DATE','ARRIVALDATE','RECEIPTDATE','TOKENDATE','UNLOADINGDATE','GATEDATE'],['MANDI','MANDINAME','FROM','MARKET','MARKETNAME'],['BAGS','BAG','RECEIVED','NOOFBAGS','TOTALBAGS','BAGQTY']]
+ for(let sheet of book.worksheets){
+ if(sheet.state!=='visible')continue
+ let cols
+ sheet.eachRow((row,n)=>{
+ let get=i=>{let x=row.getCell(i).value;return x?.result??x?.richText?.map(a=>a.text).join('')??x?.text??x??''}
+ if(!cols){
+ if(n>50)return
+ let values=[];row.eachCell((cell,i)=>values[i]=String(get(i)).toUpperCase().replace(/[^A-Z]/g,''))
+ let c=names.map(group=>values.findIndex(t=>group.includes(t)))
+ if(c[0]>0&&c[1]>0&&c[2]>0){cols=c;found++}
+ return
+ }
+ let token=String(get(cols[0])).trim()
+ if(!/^\d+$/.test(token))return
+ const rec={token,date:ledgerDate13(get(cols[1])),mandi:String(get(cols[2])).trim().toUpperCase(),bags:cols[3]>0?Number(get(cols[3])):0}
+ if(!map.has(token))map.set(token,[])
+ map.get(token).push(rec)
+ })
+ }
+ if(!found||!map.size)throw Error('Excel में Token No, Date और Mandi के कॉलम जाँचें।')
+ if(reading||id!==key||JSON.stringify(cards)!==original)throw Error('कार्ड बदल गया। फिर Excel चुनें।')
+ let proposed=[],unclear=0
+ for(let [i,c] of cards.entries()){
+ if(c.ok)continue
+ for(let [j,r] of c.rows.entries()){
+ if(r[5]||/refill/i.test(r[4]))continue
+ const token=String(r[3]||'').trim()
+ let candidates=token?[token]:[...new Set(c.details?.[j]?.choices?.[1]||[])]
+ if(!candidates.length&&!r[2])continue
+ let records=candidates.flatMap(t=>map.get(t)||[])
+ if(records.length!==1){unclear++;continue}
+ let rec=records[0]
+ if(!rec.date||!rec.mandi||rec.mandi.length>65||/^[=+@-]/.test(rec.mandi)||!token&&(!rec.bags||rec.bags!==+r[2])||r[2]&&rec.bags&&+r[2]!==rec.bags||r[0]&&r[0]!==rec.date||r[1]&&r[1].toUpperCase()!==rec.mandi){unclear++;continue}
+ if(!r[0]||!r[1]||!token)proposed.push({i,j,rec})
+ }
+ }
+ if(!proposed.length)return msg('खाली फ़ील्ड का साफ़ मिलान नहीं मिला। '+unclear+' पंक्तियाँ जाँचें।')
+ if(!confirm(proposed.length+' पंक्तियों के खाली Token, Date या Mandi भरें? बैग नहीं बदलेंगे।\n'+proposed.slice(0,6).map(({i,j,rec})=>'P'+(i+1)+' / '+(j+1)+' • '+rec.token+' • '+rec.date+' • '+rec.mandi).join('\n')+'\nमिलान को स्कैन से जाँचें।'))return
+ for(let {i,j,rec} of proposed){
+ let c=cards[i],r=c.rows[j]
+ r[0]||=rec.date;r[1]||=rec.mandi;r[3]||=rec.token
+ c.note=(c.note+' • Excel R'+(j+1)+' / '+rec.token).slice(-1200)
+ }
+ render();msg(proposed.length+' पंक्तियाँ Excel से भरीं। '+unclear+' पंक्तियों का मिलान जाँचें।')
+}
+$('ledger13').onchange=async e=>{let f=e.target.files[0];e.target.value='';if(f)try{await link13(f)}catch(err){msg(err.message)}}
+
+let handwriting,ppLoading
+const ppChars=["", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", ":", ";", "<", "=", ">", "?", "@", "[", "\\", "]", "_", "`", "{", "|", "}", "^", "~", "\u00a9", "\u00ae", "\u2109", "\u2116", "\u2126", "\u212e", "\u2122", "\u2206", "\u2713", "\u2714", "\u2717", "\u2718", "\u2715", "\u2611", "\u2612", "\u25cf", "\u25aa", "\u25ab", "\u25fc", "\u25b6", "\u25c0", "\u2b06", "\u00a4", "\u00a6", "\u00a7", "\u00a8", "\u00aa", "\u00ab", "\u00ac", "\u00af", "\u00b0", "\u00b2", "\u00b3", "\u00b4", "\u00b5", "\u00b6", "\u00b8", "\u00b9", "\u00ba", "\u00bb", "\u00bc", "\u00bd", "\u00be", "\u00bf", "\u00d7", "\u2010", "\u2011", "\u2012", "\u2014", "\u2015", "\u2016", "\u2017", "\u2018", "\u2019", "\u201a", "\u201b", "\u201c", "\u201d", "\u201e", "\u201f", "\u2020", "\u2021", "\u2023", "\u2024", "\u2026", "\u2027", "\u2030", "\u2034", "\u2035", "\u2036", "\u2037", "\u2038", "\u2039", "\u203a", "\u203b", "\u203c", "\u203d", "\u203e", "\u2212", "\u20a4", "\u20a1", "\u20b9", "\u20bd", "\u20b4", "\u20bf", "\u00a2", "\u20ac", "\u00a3", "\u00a5", "\u2160", "\u2161", "\u2162", "\u2163", "\u2164", "\u2165", "\u2166", "\u2167", "\u2168", "\u2169", "\u216a", "\u216b", "\u2170", "\u2171", "\u2172", "\u2173", "\u2174", "\u2175", "\u2176", "\u2177", "\u2178", "\u2179", "\u217a", "\u217b", "\u2780", "\u2781", "\u2782", "\u2783", "\u2784", "\u2785", "\u2786", "\u2787", "\u2788", "\u2789", "\u278a", "\u278b", "\u278c", "\u278d", "\u278e", "\u278f", "\u2790", "\u2791", "\u2792", "\u2793", "\u2776", "\u2777", "\u2778", "\u2779", "\u277a", "\u277b", "\u277c", "\u277d", "\u277e", "\u277f", "\u2460", "\u2461", "\u2462", "\u2463", "\u2464", "\u2465", "\u2466", "\u2467", "\u2468", "\u2469", "\u2191", "\u2192", "\u2193", "\u2195", "\u2190", "\u2194", "\u21d2", "\u21d0", "\u21d4", "\u2200", "\u2203", "\u2204", "\u2234", "\u2235", "\u221d", "\u221e", "\u2229", "\u222a", "\u2202", "\u222b", "\u222c", "\u222d", "\u222e", "\u222f", "\u2230", "\u2211", "\u220f", "\u221a", "\u221b", "\u221c", "\u2231", "\u2232", "\u2233", "\u2236", "\u2237", "\u223c", "\u2216", "\u2217", "\u2248", "\u2260", "\u2261", "\u2264", "\u2265", "\u2282", "\u2283", "\u22a5", "\u22be", "\u22bf", "\u25a1", "\u2225", "\u220b", "\u0192", "\u2032", "\u2033", "\u00c0", "\u00c1", "\u00c2", "\u00c3", "\u00c4", "\u00c5", "\u00c6", "\u00c7", "\u00c8", "\u00c9", "\u00ca", "\u00cb", "\u00cc", "\u00cd", "\u00ce", "\u00cf", "\u00d0", "\u00d1", "\u00d2", "\u00d3", "\u00d4", "\u00d5", "\u00d6", "\u00d8", "\u00d9", "\u00da", "\u00db", "\u00dc", "\u00dd", "\u00de", "\u00e0", "\u00e1", "\u00e2", "\u00e3", "\u00e4", "\u00e5", "\u00e6", "\u00e7", "\u00e8", "\u00e9", "\u00ea", "\u00eb", "\u00ec", "\u00ed", "\u00ee", "\u00ef", "\u00f0", "\u00f1", "\u00f2", "\u00f3", "\u00f4", "\u00f5", "\u00f6", "\u00f8", "\u00f9", "\u00fa", "\u00fb", "\u00fc", "\u00fd", "\u00fe", "\u00ff", "\u0391", "\u0392", "\u0393", "\u0394", "\u0395", "\u0396", "\u0397", "\u0398", "\u0399", "\u039a", "\u039b", "\u039c", "\u039d", "\u039e", "\u039f", "\u03a0", "\u03a1", "\u03a3", "\u03a4", "\u03a5", "\u03a6", "\u03a7", "\u03a8", "\u03a9", "\u03b1", "\u03b2", "\u03b3", "\u03b4", "\u03b5", "\u03b6", "\u03b7", "\u03b8", "\u03b9", "\u03ba", "\u03bb", "\u03bc", "\u03bd", "\u03be", "\u03bf", "\u03c0", "\u03c1", "\u03c3", "\u03c2", "\u03c4", "\u03c5", "\u03c6", "\u03c7", "\u03c8", "\u03c9", "\u212b", "\u210f", "\u2300", "\u237a", "\u2375", "\ud835\udc62", "\ud835\udf13", "\u0966", "\u2025", "\ufe3d", "\ufe65", "\u2022", "\u00f7", "\u2215", "\u2219", "\u22c5", "\u00b7", "\u00b1", "\u2213", "\u221f", "\u2220", "\u2221", "\u2222", "\u2127", "\u263a", " "]
+async function prepare13(){
+ if(handwriting)return handwriting
+ if(!ppLoading)ppLoading=(async()=>{
+ let base='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/'
+ async function fetchChecked(url,hash){
+ let cache;try{cache=await caches.open('ocr13-v1')}catch{}
+ let r=await cache?.match(url)||await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(105000)})
+ if(!r.ok)throw Error('Download '+r.status)
+ let data=await r.arrayBuffer()
+ if(Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),v=>v.toString(16).padStart(2,'0')).join('')!==hash){await cache?.delete(url);throw Error('File check failed')}
+ try{await cache?.put(url,new Response(data))}catch{}
+ return data
+ }
+ let [js,mjs,wasm,model]=await Promise.all([
+ fetchChecked(base+'ort.wasm.min.js','e66568724f8848e57cc2a56e4bea3a5b86ce3ff81b2da11eac8ed7ab02b27bd4'),
+ fetchChecked(base+'ort-wasm-simd-threaded.mjs','745eb7c0ce6f18a6aa521971b2877babc7ffb27eecb58ab3bc6e5ef4692672e8'),
+ fetchChecked(base+'ort-wasm-simd-threaded.wasm','207d02be4591c156b0a98f024f3d58005b5b04c92274d759fb390338c63559ea'),
+ fetchChecked('https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/rec.onnx','4e16deb22c4da6468bdca539b2cd3c8687825538b67109177c47d359ab994cd7')])
+ let url=d=>URL.createObjectURL(new Blob([d],{type:'text/javascript'}))
+ let tag=document.createElement('script');tag.src=url(js)
+ await new Promise((yes,no)=>{tag.onload=yes;tag.onerror=no;document.head.append(tag)})
+ let ort=window.ort
+ ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths={mjs:url(mjs),wasm:URL.createObjectURL(new Blob([wasm],{type:'application/wasm'}))}
+ handwriting=await ort.InferenceSession.create(new Uint8Array(model),{executionProviders:['wasm']})
+ return handwriting
+ })().finally(()=>ppLoading=null)
+ return ppLoading
+}
+async function infer13(o,layer,jobs){
+ let results={},session=await prepare13(),small=document.createElement('canvas')
+ let mask=document.createElement('canvas');mask.width=o.W;mask.height=o.H
+ let ctx=mask.getContext('2d'),buf=ctx.createImageData(o.W,o.H)
+ for(let n=0;n<o.blue.length;n++){let v=o.blue[n]?0:255;buf.data.fill(v,4*n,4*n+3);buf.data[4*n+3]=255}
+ ctx.putImageData(buf,0,0)
+ let inputs=[]
+ for(let [key,box] of Object.entries(jobs)){
+ if(!box)continue
+ let [x,y,w,h,ink]=box
+ for(let view of (ink&&/bag|token|total/.test(key)?[0,1,2]:[0])){
+ let pad=ink?Math.max(2,Math.round(h*[.15,.07,.16][view])+1):0
+ let width=Math.min(340,Math.round(48*(w+2*pad)/(h+2*pad)))
+ inputs.push({key,x,y,w,h,pad,width,src:ink&&view!==2?mask:layer})
+ }
+ }
+ inputs.sort((a,b)=>a.width-b.width)
+ for(let at=0;at<inputs.length;at+=6){
+ if(stop)throw Error('Stopped')
+ let batch=inputs.slice(at,at+6),W=Math.max(160,batch.at(-1).width),size=W*48,data=new Float32Array(size*3*batch.length)
+ for(let [j,{key,x,y,w,h,pad,width,src}] of batch.entries()){
+ small.width=width;small.height=48
+ let g=small.getContext('2d',{willReadFrequently:true})
+ g.fillStyle='white';g.fillRect(0,0,width,48)
+ let sx=width/(w+2*pad),sy=48/(h+2*pad)
+ if(src===layer&&pad)g.drawImage(src,x-pad,y-pad,w+pad*2,h+pad*2,0,0,width,48)
+ else g.drawImage(src,x,y,w,h,pad*sx,pad*sy,w*sx,h*sy)
+ let px=g.getImageData(0,0,width,48).data
+ for(let y=0;y<48;y++)for(let x=0;x<width;x++)for(let c=0;c<3;c++)data[(j*3+c)*size+y*W+x]=px[(y*width+x)*4+2-c]/127.5-1
+ }
+ let input=new window.ort.Tensor('float32',data,[batch.length,3,48,W])
+ let res=(await session.run({[session.inputNames[0]]:input}))[session.outputNames[0]]
+ let [N,T,V]=res.dims,pr=res.data
+ for(let n=0;n<N;n++){
+ let s='',last=0,p=0,count=0
+ for(let t=0;t<T;t++){
+ let pos=(n*T+t)*V,best=0
+ for(let c=1;c<V;c++)if(pr[pos+c]>pr[pos+best])best=c
+ if(best&&best!==last){s+=ppChars[best]||'';p+=pr[pos+best];count++}
+ last=best
+ }
+ ;(results[batch[n].key]??=[]).push({s:s.trim(),p:p/(count||1)})
+ }
+ input.dispose();res.dispose()
+ await new Promise(r=>setTimeout(r,0))
+ }
+ return results
+}
+function parse13(z,v,o){
+ let c=blank(),val=k=>v[k]?.[0]?.s||'',conf=k=>v[k]?.[0]?.p||0
+ let st=val('stack').toUpperCase().replace(/\s/g,'')
+ let parsed=st.match(/^([A-Z])1?[-/|](\d{1,3})$/)
+ if(!parsed&&/^([A-Z])1\d{1,3}$/.test(st)){
+ let [x,y,w,h]=z.hdr.stack,long=false
+ for(let a=Math.floor(w*.25);a<w*.69&&!long;a+=2)for(let m=-.45;m<.48;m+=.05){
+ let count=0
+ for(let j=0;j<h*.76;j++){
+ let pos=((y+j)*o.W+x+a+Math.round((j-h*.4)*m))*4
+ if(Math.min(o.pixels[pos-3],o.pixels[pos+1],o.pixels[pos+5])<175)count++
+ }
+ if(count>h*.5){long=true;break}
+ }
+ if(long)parsed=st.match(/^([A-Z])1(\d{1,3})$/)
+ }
+ if(parsed)c.stack=parsed[1]+'-'+parsed[2]
+ let vv=val('variety').match(/^(\d{3,4}|TAJ)\b/i)
+ if(vv&&conf('variety')>.76)c.variety=vv[1]
+ let pl=val('plinth').toUpperCase().match(/(COLONY|MANDI|OPEN|SHED)[ .-]*(\d{1,3}[A-Z]?)/)
+ if(pl)c.plinth=pl[1]+' '+pl[2]
+ let pk=val('batch').replace(/\s/g,'').toUpperCase().match(/(\d{2}ST)?[-.]?(35|40|50|55|60)(?:KG)?$/)
+ if(pk&&conf('batch')>.7)c.batch=(pk[1]?pk[1]+' - ':'')+pk[2]+' KG'
+ c.rows=[];c.details=[]
+ let number=(key,re)=>{
+ let choices=[],votes={}
+ for(let {s,p} of v[key]||[]){
+ s=s.replace(/^[., -]+|[., -]+$/g,'').replace(/\s/g,'')
+ if(!re.test(s)||+s===0)continue
+ if(!choices.includes(s))choices.push(s)
+ if(p>=(key.endsWith('token')?.94:.9))votes[s]=(votes[s]||0)+1
+ }
+ return [choices.length===1&&votes[choices[0]]>=2&&!/^0/.test(choices[0])?choices[0]:'',choices]
+ }
+ for(let [j,r] of z.rows.entries()){
+ let [b,bb]=number(j+'bag',/^\d{1,4}$/),[t,tt]=number(j+'token',/^\d{5,7}$/)
+ let d=val(j+'date').match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/)
+ let date=d&&conf(j+'date')>.97&&+d[1]<=31&&+d[2]<=12?d[1].padStart(2,'0')+'.'+d[2].padStart(2,'0')+'.'+(d[3].length===2?'20':'')+d[3]:''
+ let name=val(j+'mandi').toUpperCase().replace(/[^A-Z]/g,'')
+ let from=/^(CHHIBRAMAU|CHIBRAMAU|NARELA|GOHANA|SONEPAT|SONIPAT|JIND|HANSI|KAITHAL|NABHA|ROHTAK|BARWALA|SIRSA|JULANA|BASS|AONLA|AMRITSAR|NARNAUND|JIWANNAGAR)$/.test(name)?name:''
+ c.rows.push([date,from,b,t,'','',''])
+ c.details.push({box:[r.bag,r.token].map(a=>a?.slice(0,4)||null),choices:[bb,tt]})
+ }
+ c.total=number('total',/^[1-9]\d{2,3}$/)[0]
+ c.raw=Object.entries(v).map(([key,vals])=>key+' • '+vals.map(a=>a.s).join(' / ')).join('\n')
+ c.note='AI ड्राफ्ट • स्कैन से तारीख, बैग, टोकन, कटे हुए अंक और छूटी पंक्तियाँ जाँचें। Lifting की एंट्री अलग से जोड़ें।'
+ return c
 }
 async function scanWriting(el,k){
  let layer=document.createElement('canvas')
- layer.width=1260;layer.height=Math.round(el.height*1260/el.width)
+ layer.width=1260;layer.height=Math.floor(el.height*1260/el.width)
  if(layer.height<1050||layer.height>2450)return null
  let ctx=layer.getContext('2d',{willReadFrequently:true})
  ctx.drawImage(el,0,0,1260,layer.height)
  let pixels=ctx.getImageData(0,0,1260,layer.height).data
  let o=grid(pixels,1260,layer.height)
  if(!o)return null
- let [bags,tokens]=extract(o)
- if(!bags?.length||!tokens?.length)return null
- let c=blank(),trace=[],pairs=[],R=o.R,C=o.C
- for(let b of bags){
- let bx=(b.x0+b.x1)/2,by=(b.a+b.b)/2
- let line=R.reduce((a,t)=>Math.abs(t.at(bx)-by)<Math.abs(a.at(bx)-by)?t:a)
- let delta=t=>Math.abs((t.a+t.b)/2-by-line.m*((t.x0+t.x1)/2-bx))
- let t=tokens.filter(t=>!t.used&&delta(t)<49&&t.x1-t.x0>22&&t.b-t.a<98).sort((a,b)=>delta(a)-delta(b))[0]
- if(!t||b.b-b.a>105)continue
- t.used=true;pairs.push({b,t,bx,by,line})
- }
- if(!pairs.length)return null
- msg('Handwriting AI • मॉडल खुल रहा है…')
- await startHand()
- let j=0
- async function read(label,...box){
- if(stop)throw Error('Stopped')
- if(k===i)$('notice').textContent='पेज '+(k+1)+' • '+label+' पढ़ रहे हैं। '+(c.rows.length?'अब तक '+c.rows.length+' पंक्तियाँ मिलीं। ':'')+'पेज पूरा होने पर फ़ॉर्म भरेगा।'
- $('trStatus').textContent='पेज '+(k+1)+' • '+label+' पढ़ रहे हैं…';msg('Page '+(k+1)+' / '+sources.length+' • '+label+' • '+(++j))
- let s=await word(layer,...box);trace.push(label+' → '+s);return s
- }
- let first=pairs[0],left=C[0].y<100?C[0].y:0,right=C.at(-1).y>1160?C.at(-1).y:1259,span=right-left
- let top=R.filter(r=>r.at(first.bx)<first.by-68&&r.at(first.bx)>first.by-155).sort((a,b)=>Math.abs(first.by-a.at(first.bx)-99)-Math.abs(first.by-b.at(first.bx)-99))[0]
- if(!top)top=R.filter(r=>r.y<first.by-32).at(-1)
- let x=f=>Math.round(left+span*f)
- let digits=(s,n,m)=>s.replace(/\s/g,'').match(new RegExp('(?:^|[^0-9])([0-9]{'+n+','+m+'})(?![0-9])'))?.[1]||''
- c.rows=[];c.details=[]
- for(let {b,t,bx,by,line} of pairs.slice(0,13)){
- let n=c.rows.length+1
- let box=[b,t].map(r=>[r.x0,r.a,r.x1-r.x0+1,r.b-r.a+1])
- let bag=digits(await read('Bags '+n,b.x0-6,b.a-8,b.x1-b.x0+13,b.b-b.a+17,true),1,4)
- let tok=digits(await read('Token '+n,t.x0-8,t.a-12,t.x1-t.x0+21,t.b-t.a+25,true),5,7)
- let altBag=digits(await read('Bags check '+n,b.x0-3,b.a-4,b.x1-b.x0+7,b.b-b.a+9,true),1,4)
- let altTok=digits(await read('Token check '+n,t.x0-8,t.a-12,t.x1-t.x0+18,t.b-t.a+26,true),5,7)
- let known=readVariants(o,b,/^[1-9]\d{0,2}$/)[0]
- let choices=[ [...new Set([bag,altBag,known?.n>=6?known.s:''].filter(v=>+v>0))], [...new Set([tok,altTok].filter(v=>+v>0))] ]
- bag=choices[0].length===1&&(bag||altBag||b.b-b.a<60&&known?.n>=7)?choices[0][0]:''
- tok=choices[1].length===1&&choices[0].length<2?choices[1][0]:''
- let date='',mandi=''
- let dc=await read('Date '+n,Math.max(0,x(.067)-118),by+line.m*(x(.032)-bx)-35,117,72,true)
- let dm=dc.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/)
- if(dm&&+dm[1]<=31&&+dm[2]<=12)date=dm[1].padStart(2,'0')+'.'+dm[2].padStart(2,'0')+'.'+(dm[3].length===2?'20':'')+dm[3]
- let raw=await read('Mandi '+n,x(.062),by+line.m*(x(.125)-bx)-28,span*.133,58,true)
- let name=raw.toUpperCase().replace(/[^A-Z]/g,'')
- if(/^(CHHIBRAMAU|CHIBRAMAU|NARELA|GOHANA|SONEPAT|SONIPAT|JIND|HANSI|KAITHAL|NABHA|ROHTAK|BARWALA|SIRSA|JULANA|BASS|AONLA|AMRITSAR|NARNAUND|JIWANNAGAR)$/.test(name))mandi=name
- c.rows.push([date,mandi,bag,tok,'','',''])
- c.details.push({box,choices})
- }
- if(top){
- let header=async(label,a,b)=>read(label,x(a),top.at(x((a+b)/2))-117,span*(b-a),78)
- let st=(await header('Stack',.395,.54)).toUpperCase().replace(/\s/g,'').match(/^([A-Z])[-/|]?(\d{1,3})$/)
- if(st)c.stack=st[1]+'-'+st[2]
- let pl=(await header('Plinth',.144,.298)).toUpperCase().match(/(COLONY|OPEN|SHED|MANDI)[ -]*(\d{1,3}[A-Z]?)/)
- if(pl)c.plinth=pl[1]+' '+pl[2]
- let variety=await header('Variety',.648,.795)
- c.variety=/^\d{3,4}$/.test(variety.replace(/\s/g,''))?variety.replace(/\s/g,''):(/^TAJ$/i.test(variety)?'TAJ':'')
- let pack=(await header('Packing',.876,1)).match(/(35|40|50|55|60)\s*(?:KG)?\s*$/i)
- if(pack)c.batch=pack[1]+' KG'
- }
- let last=pairs.at(-1),sumBox=bags.find(b=>b.a>last.b.b+12&&b.x1-b.x0>38&&b.b-b.a>20&&b.b-b.a<124)
- if(sumBox)c.total=digits(await read('Written total',sumBox.x0-10,sumBox.a-6,sumBox.x1-sumBox.x0+22,sumBox.b-sumBox.a+14,true),3,4)
- if(+c.total<1||+c.total>9999)c.total=''
- if(!c.total){
- let lastBox=bags.find(r=>r.a>last.b.b+12&&r.x1-r.x0>30&&r.b-r.a>15&&r.b-r.a<110)
- if(lastBox){let v=readVariants(o,lastBox,/^(?:1116|1260|1267|1911|1938|1123|1130)$/)[0];if(v?.n>=7)c.total=v.s}
- }
- c.raw=trace.join('\n')
- c.note='Handwriting AI • पीले अंक स्कैन से मिलाएँ। ड्राफ्ट है। पंक्तियों की संख्या, तारीख, बैग और टोकन स्कैन से मिलाएँ।'
- return c
+ o.pixels=pixels
+ let z=zones13(o)
+ if(!z?.rows.length)return null
+ let jobs={...z.hdr}
+ for(let [j,r] of z.rows.entries())for(let field of ['bag','token','date','mandi'])jobs[j+field]=r[field]
+ $('trStatus').textContent='पेज '+(k+1)+' • '+(handwriting?'टेबल पढ़ रहे हैं…':'पहली बार OCR लोड हो रहा है…')
+ return parse13(z,await infer13(o,layer,jobs),o)
 }
-
 let unavailable=false
 async function recognize(k,ai){
  let el=await canvasAt(k)
@@ -413,7 +579,7 @@ async function recognize(k,ai){
  if($('trMode').checked&&!unavailable){
  try{
  draft=await scanWriting(el,k)
- if(draft&&draft.rows.some(r=>r.some(Boolean)))return draft
+ if(draft&&(draft.stack||draft.variety||draft.rows.some(r=>r.some(Boolean))))return draft
  }catch(e){if(stop)throw e;unavailable=!handwriting;$('trStatus').textContent='Handwriting AI • '+e.message+' • सामान्य OCR चल रहा है।'}
  }
  let h=null;try{h=handRead(el)}catch(e){console.warn(e.message)}
@@ -469,7 +635,7 @@ async function scanLocal(ai=false,single=false){
  if(untouched({...c,note:''})&&!c.details?.some(d=>d?.choices?.some(a=>a.length))){miss++;if(untouched(cards[k])){cards[k].raw=c.raw||'';if(c.details){cards[k].rows=c.rows;cards[k].details=c.details}}}
  else{
  if(single&&!untouched(cards[k])&&!confirm('नई रीडिंग से इस पेज को बदलें?\n'+[c.plinth,c.stack,c.variety,c.total,...c.rows.map(r=>r.join(' '))].join(' • ')))continue
- if(!single&&(vision||c.details&&c.raw?.includes('Token 1 →'))&&!untouched(cards[k])&&needsRead(cards[k])&&(!check(c)||c.rows.length!==cards[k].rows.length)){
+ if(!single&&(vision||c.details&&c.raw?.includes('0token •'))&&!untouched(cards[k])&&needsRead(cards[k])&&(!check(c)||c.rows.length!==cards[k].rows.length)){
  if(!confirm('Page '+(k+1)+' • पुरानी अधूरी एंट्री की जगह AI की रीडिंग रखें?\n'+[c.plinth,c.stack,c.variety,c.total,...c.rows.map(r=>r.join(' '))].join(' • ')))continue
  }else if(!single)c=mergeRead(cards[k],c)
  c.ok=false;c.note=c.note||'Auto-read • स्कैन से हर फ़ील्ड मिलाएँ।';cards[k]=c;if(check(c))partial++;n++
@@ -480,7 +646,7 @@ async function scanLocal(ai=false,single=false){
  }finally{
  reading=false;if(!unavailable)$('trStatus').textContent='';$('stop').hidden=true;render()
  if(!n&&miss){$('tools').open=true;msg('लिखावट नहीं पढ़ी गई। नीचे Paste cards से डेटा भरें या Excel से भरें • Sheet 2 चुनें।');return}
- msg((stop?'रोक दिया। ':'')+n+' कार्ड पढ़े। '+(partial?partial+' अधूरे हैं। नीचे बाकी फ़ील्ड जाँचें। ':'')+(miss?miss+' कार्ड पहचान नहीं पाए। ':'')+(failed?'रीडिंग नहीं चली। '+problem+' ':'')+'सभी एंट्री जाँचें। एक जैसी जानकारी सभी कार्ड में भरें या बाकी एंट्री स्कैन से देखकर भरें इस्तेमाल करें।')
+ msg((stop?'रोक दिया। ':'')+n+' कार्ड पढ़े। '+(partial?partial+' अधूरे हैं। नीचे बाकी फ़ील्ड जाँचें। ':'')+(miss?miss+' कार्ड पहचान नहीं पाए। ':'')+(failed?'रीडिंग नहीं चली। '+problem+' ':'')+'सभी एंट्री जाँचें। एक जैसी जानकारी एक साथ भरें या टोकन रजिस्टर से मिलाएँ।')
  }
 }
 $('local').onclick=()=>scanLocal(false,true)
@@ -739,7 +905,7 @@ function previewDigits(){
  if(!d||!c.rows[j])return
  let row=document.createElement('div');row.className='row';row.style.cssText='padding:6px 0;border-bottom:1px solid #d8dedf'
  row.append('Row '+(j+1))
- d.box.forEach(([x,y,w,h],k)=>{
+ d.box.forEach((rect,k)=>{if(!rect)return;let [x,y,w,h]=rect;
  let group=document.createElement('div');group.style.cssText='flex:1;min-width:135px'
  let z=document.createElement('canvas'),scale=el.width/1260
  z.width=w+16;z.height=h+16;z.style.cssText='height:52px;width:auto;max-width:100%;object-fit:contain'
